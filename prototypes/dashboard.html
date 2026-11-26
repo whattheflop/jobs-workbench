@@ -123,6 +123,9 @@ h1, h2, h3, p, figure { margin: 0; }
       <label>Pay<select id="job-basis"><option value="">All postings</option><option value="Ranked">Rankable pay only</option><option>Annual</option><option>Daily</option><option>Hourly</option><option>Missing</option><option>Check pay</option></select></label>
       <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option></select></label>
       <label>Sort<select id="job-sort"><option value="annual">Annualised pay ↓</option><option value="floor">Lower end of pay ↓</option><option value="title">Job title A–Z</option></select></label>
+      <label>Search round<select id="job-round"><option value="">All rounds</option><option>Lead / Staff follow-up</option><option>Initial search</option></select></label>
+      <label>AI work<select id="job-training"><option value="">All work</option><option value="skip">Exclude training and specialist ML</option><option value="strict">Also exclude mixed ML roles</option><option value="vendor">AI-training companies</option></select></label>
+      <label>Pay evidence<select id="job-evidence"><option value="">All evidence</option><option value="employer">Exact or company evidence</option><option>Exact listing pay found</option><option>Market benchmark only</option></select></label>
     </div>
   </form>
 
@@ -135,7 +138,7 @@ h1, h2, h3, p, figure { margin: 0; }
     <details class="job-method">
       <summary>How pay is ranked</summary>
       <p id="job-pay-method">Contract pay uses a configurable 30% planning discount by default for costs such as super, leave and overhead. The discount changes the comparison figure and ranking. The original advertised rate is shown on each listing. Ranges rank by midpoint. Daily rates use 220 billable days and hourly rates use 38 hours × 52 weeks. Annualised rates are comparison estimates. Single amounts, including “up to” and “from”, are shown as stated.</p>
-      <p>Pay figures retain their original wording and may include super, bonuses or different package terms. Where local context supports it, unmarked dollar amounts are treated as AUD and clearly annual amounts may have their period inferred. Unclear, conflicting and missing amounts appear after ranked jobs. “Up to” entries have no stated lower bound. Each row is a source posting. Reposts can appear on multiple boards.</p>
+      <p>Pay figures retain their original wording and may include super, bonuses or different package terms. Where local context supports it, unmarked dollar amounts are treated as AUD and clearly annual amounts may have their period inferred. Unclear, conflicting and missing amounts appear after ranked jobs. Pay research is shown separately from the advertised ranking. Company evidence takes precedence over market-only benchmarks among listings without comparable advertised pay. “Up to” entries have no stated lower bound. Each row is a source posting. Reposts can appear on multiple boards.</p>
     </details>
   </figure>
 
@@ -147,7 +150,7 @@ h1, h2, h3, p, figure { margin: 0; }
   </nav>
   <p class="job-meta" id="job-storage-note" hidden>Browser storage is unavailable. Changes are kept until this tab closes.</p>
   <div class="job-results-head" id="job-results">
-    <h2 id="job-count" aria-live="polite">425 postings</h2>
+    <h2 id="job-count" aria-live="polite">575 postings</h2>
     <span class="job-meta" id="job-paid"></span>
   </div>
   <nav aria-label="Result pages above postings" class="job-nav">
@@ -176,7 +179,7 @@ h1, h2, h3, p, figure { margin: 0; }
   const records = await unpack("jobs-index");
   for (const [index, job] of records.entries()) {
     job.index = index;
-    job.search = [job.title, job.employer, job.location, job.board, job.work, job.remotePolicy, ...job.regions, ...job.types, ...job.levels, job.role, ...job.tags].join(" ").toLowerCase();
+    job.search = [job.title, job.employer, job.location, job.board, job.work, job.remotePolicy, job.round, job.payEvidence, ...job.regions, ...job.types, ...job.levels, job.role, ...job.tags].join(" ").toLowerCase();
   }
   const form = root.querySelector("form");
   const query = find("job-query");
@@ -185,6 +188,9 @@ h1, h2, h3, p, figure { margin: 0; }
   const work = find("job-work");
   const level = find("job-level");
   const role = find("job-role");
+  const round = find("job-round");
+  const training = find("job-training");
+  const evidence = find("job-evidence");
   const levels = ["Senior", "Staff", "Principal", "Lead", "Manager / Director", "Mid-level", "Junior", "Graduate / Entry", "Distinguished", "Unspecified"];
   find("job-level-options").innerHTML = levels.filter(value => records.some(job => job.levels.includes(value)))
     .map(value => '<label><input type="checkbox" name="job-level" value="' + value + '">' + (value === "Unspecified" ? "Level unspecified" : value) + "</label>").join("");
@@ -249,10 +255,19 @@ h1, h2, h3, p, figure { margin: 0; }
       (!selected.length || selected.some(value => job.levels.includes(value))) &&
       (role.value === "exclude-fde" ? job.role !== "FDE" : role.value === "exclude-related" ? !job.role : !role.value || (role.value === "fde-all" ? Boolean(job.role) : job.role === role.value)) &&
       (!basis.value || job.pay.state === basis.value || job.pay.basis === basis.value) &&
+      (!round.value || job.round === round.value) &&
+      (training.value === "skip" ? job.training !== "exclude" :
+        training.value === "strict" ? !["exclude", "review"].includes(job.training) :
+        training.value !== "vendor" || job.vendor) &&
+      (evidence.value === "employer" ? Boolean(job.payEvidence) && job.payEvidence !== "Market benchmark only" :
+        !evidence.value || job.payEvidence === evidence.value) &&
       (!board.value || job.board === board.value)
     );
     if (sort.value === "title") return matches.sort((a,b) => a.title.localeCompare(b.title));
-    return matches.sort((a,b) => rankValue(b) - rankValue(a) || a.title.localeCompare(b.title));
+    const evidenceOrder = {"Exact listing pay found": 3, "Employer pay evidence": 2, "Company pay history": 2, "Market benchmark only": 1};
+    return matches.sort((a,b) => rankValue(b) - rankValue(a) ||
+      (rankValue(a) < 0 ? (evidenceOrder[b.payEvidence] || 0) - (evidenceOrder[a.payEvidence] || 0) : 0) ||
+      a.title.localeCompare(b.title));
   }
   function reduction() {
     const percent = contractReduction.value === "" ? 30 : Number(contractReduction.value);
@@ -292,11 +307,12 @@ h1, h2, h3, p, figure { margin: 0; }
   }
   function jobTags(job) {
     const tags = [...job.regions, ...job.types, job.work === "Unclear" ? "Work arrangement unclear" : job.work, ...(job.remotePolicy ? [job.remotePolicy] : []), ...job.levels.filter(value => value !== "Unspecified"), ...(job.role ? [job.role] : []), job.board, ...job.tags];
+    if (job.round === "Lead / Staff follow-up") tags.push("Follow-up");
     return tags.map(tag => '<span class="job-tag' + (/^(Remote|Contract|FDE)/.test(tag) ? " accent" : "") + '">' + escape(tag) + "</span>").join("");
   }
   function payHtml(job) {
     const pay = job.pay;
-    if (pay.state === "Missing") return '<div class="job-pay job-unranked"><strong>Pay undisclosed</strong></div>';
+    if (pay.state === "Missing") return '<div class="job-pay job-unranked"><strong>Pay undisclosed</strong><small>' + escape(job.payEvidence) + '</small></div>';
     if (pay.state === "Check pay") return '<div class="job-pay job-unranked job-review"><strong>Pay needs confirmation</strong><small>' + escape(pay.raw) + '</small></div>';
     const basisValue = ["Daily", "Hourly"].includes(basis.value) ? basis.value : "Annual";
     const isEstimate = basisValue === "Annual" && pay.basis !== "Annual";
@@ -360,7 +376,12 @@ h1, h2, h3, p, figure { margin: 0; }
       const data = (await loadDetails())[index];
       const job = records[index];
       const notes = [job.pay.note, data.pay_note, data.pay_source].filter(Boolean).join("\n");
+      const research = data.pay_evidence || {};
+      const links = (research.links || []).map(link => '<a href="' + escape(link.url) +
+        '" target="_blank" rel="noopener noreferrer">' + escape(link.label) + '</a>').join(' · ');
       box.innerHTML = '<div class="job-capture-facts">' + fact("Résumé fit", data.fit) + fact("Role focus", data.role_note) + fact("Pay notes", notes) +
+        fact(research.label, research.figure) + fact("Industry benchmark", research.market) +
+        fact("Comparison", research.comparison) + (links ? "<p><b>Pay sources</b>" + links + "</p>" : "") +
         fact("Employment and duration", [data.employment, data.duration].filter(Boolean).join("\n")) +
         fact("Work arrangement", data.work) + fact("Eligibility", data.eligibility) +
         fact("Closing date", data.closing) + fact("Application route", data.application) +
@@ -402,6 +423,7 @@ h1, h2, h3, p, figure { margin: 0; }
         id: job.id, title: job.title, employer: job.employer, url: job.url, board: job.board,
         location: job.location, employment: job.types, levels: job.levels, work_arrangement: job.work,
         remote_policy: job.remotePolicy || null, role_focus: job.role || null,
+        search_round: job.round, tags: job.tags, pay_evidence: job.payEvidence || null,
         advertised_pay: job.pay.raw || null,
         adjusted_annual_pay_aud: job.pay.state === "Ranked" ? Math.round(job.pay.annual * (1 - reductionFor(job) / 100)) : null,
         hidden: hidden.has(job.id),
