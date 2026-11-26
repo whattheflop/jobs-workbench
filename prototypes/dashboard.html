@@ -28,7 +28,7 @@ h1, h2, h3, p, figure { margin: 0; }
 .job-head h1 { font-size: clamp(27px, 5vw, 40px); line-height: 1.12; letter-spacing: -.045em; margin: 2px 0 6px; }
 .job-panel { padding: 16px; background: var(--job-panel); border-radius: var(--radius, 14px); }
 .job-controls { display: grid; gap: 10px; }
-.job-filter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px 12px; }
+.job-filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px 12px; }
 .job-controls label { min-width: 0; display: grid; gap: 3px; font-size: 12px; font-weight: 650; }
 .job-controls input, .job-controls select { min-width: 0; width: 100%; padding: 7px 9px; border: 1px solid var(--job-border); border-radius: 7px; background: var(--job-field); color: var(--job-ink); min-height: 35px; font-size: 13px; }
 .job-controls input::placeholder { color: var(--job-muted); }
@@ -71,8 +71,10 @@ h1, h2, h3, p, figure { margin: 0; }
 .job-nav button { color: var(--job-ink); background: var(--job-panel); border: 1px solid var(--job-border); border-radius: 7px; padding: 4px 9px; min-height: 30px; font-size: 12px; }
 .job-nav button:disabled { opacity: .55; cursor: default; }
 .job-empty { color: var(--job-muted); padding: 12px 0; }
-@media (max-width: 535px) {
+@media (max-width: 660px) {
   .job-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; }
+}
+@media (max-width: 535px) {
   .job-row-header { grid-template-columns: 1fr; gap: 3px; }
   .job-pay { text-align: left; }
   .job-pay small { margin-top: 2px; }
@@ -93,6 +95,8 @@ h1, h2, h3, p, figure { margin: 0; }
       <label>Location<select id="job-region"><option value="">All locations</option><option>Sydney</option><option>Brisbane</option><option>Melbourne</option><option>Australia-wide</option><option>Other / unspecified</option></select></label>
       <label>Employment<select id="job-type"><option value="">All types</option><option>Contract</option><option>Full-time</option><option>Permanent</option><option>Part-time</option><option>Casual</option><option>Unspecified</option></select></label>
       <label>Work arrangement<select id="job-work"><option value="">All arrangements</option><option value="remote">Remote or remote option</option><option>Hybrid</option><option>On-site</option><option>Unclear</option></select></label>
+      <label>Level<select id="job-level"><option value="">All levels</option><option>Senior</option><option>Staff</option><option>Principal</option><option>Lead</option><option>Manager / Director</option><option>Mid-level</option><option>Junior</option><option>Graduate / Entry</option><option>Distinguished</option><option value="Unspecified">Level unspecified</option></select></label>
+      <label>Role focus<select id="job-role"><option value="">All roles</option><option value="fde-all">FDE and related</option><option value="FDE">Forward deployed engineer</option><option value="FDE-related">FDE-related</option></select></label>
       <label>Pay<select id="job-basis"><option value="">All postings</option><option value="Ranked">Rankable pay only</option><option>Annual</option><option>Daily</option><option>Hourly</option><option>Missing</option><option>Check pay</option></select></label>
       <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option></select></label>
       <label>Sort<select id="job-sort"><option value="annual">Annualised pay ↓</option><option value="floor">Lower end of pay ↓</option><option value="title">Job title A–Z</option></select></label>
@@ -137,13 +141,18 @@ h1, h2, h3, p, figure { margin: 0; }
   const records = await unpack("jobs-index");
   for (const [index, job] of records.entries()) {
     job.index = index;
-    job.search = [job.title, job.employer, job.location, job.board, job.work, ...job.regions, ...job.types, ...job.tags].join(" ").toLowerCase();
+    job.search = [job.title, job.employer, job.location, job.board, job.work, ...job.regions, ...job.types, ...job.levels, job.role, ...job.tags].join(" ").toLowerCase();
   }
   const form = root.querySelector("form");
   const query = find("job-query");
   const region = find("job-region");
   const type = find("job-type");
   const work = find("job-work");
+  const level = find("job-level");
+  const role = find("job-role");
+  for (const option of [...level.options]) {
+    if (option.value && !records.some(job => job.levels.includes(option.value))) option.remove();
+  }
   const basis = find("job-basis");
   const board = find("job-board");
   const sort = find("job-sort");
@@ -163,6 +172,8 @@ h1, h2, h3, p, figure { margin: 0; }
       (!region.value || job.regions.includes(region.value)) &&
       (!type.value || job.types.includes(type.value)) &&
       (!work.value || (work.value === "remote" ? job.work.startsWith("Remote") : job.work === work.value)) &&
+      (!level.value || job.levels.includes(level.value)) &&
+      (!role.value || (role.value === "fde-all" ? Boolean(job.role) : job.role === role.value)) &&
       (!basis.value || job.pay.state === basis.value || job.pay.basis === basis.value) &&
       (!board.value || job.board === board.value)
     );
@@ -198,8 +209,8 @@ h1, h2, h3, p, figure { margin: 0; }
     }).join("");
   }
   function jobTags(job) {
-    const tags = [...job.regions, ...job.types, job.work === "Unclear" ? "Work arrangement unclear" : job.work, job.board, ...job.tags];
-    return tags.map(tag => '<span class="job-tag' + (/^(Remote|Contract)/.test(tag) ? " accent" : "") + '">' + escape(tag) + "</span>").join("");
+    const tags = [...job.regions, ...job.types, job.work === "Unclear" ? "Work arrangement unclear" : job.work, ...job.levels.filter(value => value !== "Unspecified"), ...(job.role ? [job.role] : []), job.board, ...job.tags];
+    return tags.map(tag => '<span class="job-tag' + (/^(Remote|Contract|FDE)/.test(tag) ? " accent" : "") + '">' + escape(tag) + "</span>").join("");
   }
   function payHtml(job) {
     const pay = job.pay;
@@ -253,7 +264,7 @@ h1, h2, h3, p, figure { margin: 0; }
       const data = (await loadDetails())[index];
       const job = records[index];
       const notes = [job.pay.note, data.pay_note, data.pay_source].filter(Boolean).join("\n");
-      box.innerHTML = '<div class="job-capture-facts">' + fact("Résumé fit", data.fit) + fact("Pay notes", notes) +
+      box.innerHTML = '<div class="job-capture-facts">' + fact("Résumé fit", data.fit) + fact("Role focus", data.role_note) + fact("Pay notes", notes) +
         fact("Employment and duration", [data.employment, data.duration].filter(Boolean).join("\n")) +
         fact("Work arrangement", data.work) + fact("Eligibility", data.eligibility) +
         fact("Closing date", data.closing) + fact("Application route", data.application) +
