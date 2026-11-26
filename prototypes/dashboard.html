@@ -17,7 +17,7 @@
   --job-warn: light-dark(#8b510f, #efbc83);
 }
 * { box-sizing: border-box; }
-body { max-width: 940px; margin: 0 auto; color: var(--job-ink); font: 15px/1.45 var(--font-sans, system-ui, sans-serif); }
+body { width: calc(100% - 32px); max-width: 1440px; margin: 0 auto; color: var(--job-ink); font: 15px/1.45 var(--font-sans, system-ui, sans-serif); }
 button, select, input { font: inherit; }
 button, summary, select { cursor: pointer; }
 a { color: var(--job-green); }
@@ -28,6 +28,8 @@ h1, h2, h3, p, figure { margin: 0; }
 .job-head h1 { font-size: clamp(27px, 5vw, 40px); line-height: 1.12; letter-spacing: -.045em; margin: 2px 0 6px; }
 .job-panel { padding: 16px; background: var(--job-panel); border-radius: var(--radius, 14px); }
 .job-controls { display: grid; gap: 10px; }
+.job-filter-top { display: grid; grid-template-columns: 1fr minmax(130px, 175px); gap: 9px 12px; }
+@media (max-width: 420px) { .job-filter-top { grid-template-columns: 1fr; } }
 .job-filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px 12px; }
 .job-controls label { min-width: 0; display: grid; gap: 3px; font-size: 12px; font-weight: 650; }
 .job-controls input, .job-controls select { min-width: 0; width: 100%; padding: 7px 9px; border: 1px solid var(--job-border); border-radius: 7px; background: var(--job-field); color: var(--job-ink); min-height: 35px; font-size: 13px; }
@@ -62,7 +64,7 @@ h1, h2, h3, p, figure { margin: 0; }
 .job-tag { font-size: 11px; line-height: 1.35; border-radius: 5px; padding: 2px 5px; color: var(--job-ink); background: var(--job-panel); }
 .job-tag.accent { color: var(--job-green); }
 .job-row details { margin-top: 4px; }
-.job-row summary { width: fit-content; color: var(--job-green); font-size: 12px; }
+.job-row summary { width: 100%; padding: 8px 10px; background: var(--job-panel); border-radius: 6px; color: var(--job-green); font-size: 13px; }
 .job-capture-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .job-capture-facts p { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .job-capture-facts b { display: block; }
@@ -71,6 +73,9 @@ h1, h2, h3, p, figure { margin: 0; }
 .job-nav button { color: var(--job-ink); background: var(--job-panel); border: 1px solid var(--job-border); border-radius: 7px; padding: 4px 9px; min-height: 30px; font-size: 12px; }
 .job-nav button:disabled { opacity: .55; cursor: default; }
 .job-empty { color: var(--job-muted); padding: 12px 0; }
+@media (min-width: 1320px) {
+  .job-filter-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+}
 @media (max-width: 660px) {
   .job-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; }
 }
@@ -80,6 +85,21 @@ h1, h2, h3, p, figure { margin: 0; }
   .job-pay small { margin-top: 2px; }
   .job-row { padding-top: 9px; }
 }
+.job-views, .job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.job-views button, .job-actions button { color: var(--job-ink); background: var(--job-panel); border: 1px solid var(--job-border); border-radius: 7px; padding: 5px 9px; min-height: 32px; font-size: 13px; }
+.job-views button[aria-pressed="true"], .job-actions button[aria-pressed="true"] { color: var(--job-green); border-color: var(--job-green); font-weight: 650; }
+.job-actions { margin-left: auto; }
+@media (max-width: 535px) {
+  .job-actions { width: 100%; margin-left: 0; }
+}
+.level-filter { position: relative; min-width: 0; font-size: 12px; font-weight: 650; }
+.level-filter summary { list-style: none; min-height: 35px; padding: 7px 9px; margin-top: 3px; border: 1px solid var(--job-border); border-radius: 7px; background: var(--job-field); font-size: 13px; font-weight: 400; }
+.level-filter summary::-webkit-details-marker { display: none; }
+.level-filter summary::after { content: "▾"; float: right; margin-left: 7px; }
+.level-options { position: absolute; z-index: 2; left: 0; right: 0; padding: 7px; background: var(--job-field); border: 1px solid var(--job-border); border-radius: 7px; }
+.level-options label { display: flex; align-items: center; padding: 3px; gap: 6px; font-weight: 400; }
+.level-options input { width: auto; min-height: auto; margin: 0; }
+.job-views button:last-child { margin-left: auto; }
 </style>
 </head>
 <body>
@@ -90,13 +110,16 @@ h1, h2, h3, p, figure { margin: 0; }
   </header>
 
   <form class="job-panel job-controls" aria-label="Filter jobs">
-    <label>Search<input id="job-query" type="search" placeholder="Job title, employer, location or tag"></label>
+    <div class="job-filter-top">
+      <label>Search<input id="job-query" type="search" placeholder="Job title, employer, location or tag"></label>
+      <label>Contract discount (%)<input id="job-contract-reduction" type="number" value="30" min="0" max="100" step="1" aria-describedby="job-pay-method"></label>
+    </div>
     <div class="job-filter-grid">
       <label>Location<select id="job-region"><option value="">All locations</option><option>Sydney</option><option>Brisbane</option><option>Melbourne</option><option>Australia-wide</option><option>Other / unspecified</option></select></label>
       <label>Employment<select id="job-type"><option value="">All types</option><option>Contract</option><option>Full-time</option><option>Permanent</option><option>Part-time</option><option>Casual</option><option>Unspecified</option></select></label>
-      <label>Work arrangement<select id="job-work"><option value="">All arrangements</option><option value="remote">Remote or remote option</option><option>Hybrid</option><option>On-site</option><option>Unclear</option></select></label>
-      <label>Level<select id="job-level"><option value="">All levels</option><option>Senior</option><option>Staff</option><option>Principal</option><option>Lead</option><option>Manager / Director</option><option>Mid-level</option><option>Junior</option><option>Graduate / Entry</option><option>Distinguished</option><option value="Unspecified">Level unspecified</option></select></label>
-      <label>Role focus<select id="job-role"><option value="">All roles</option><option value="fde-all">FDE and related</option><option value="FDE">Forward deployed engineer</option><option value="FDE-related">FDE-related</option></select></label>
+      <label>Work arrangement<select id="job-work"><option value="">All arrangements</option><option value="remote">Remote or remote option</option><option>Remote-first</option><option>Fully remote</option><option>Hybrid</option><option>On-site</option><option>Unclear</option></select></label>
+      <div class="level-filter" aria-label="Levels">Level<details id="job-level"><summary id="job-level-summary">All levels</summary><div id="job-level-options" class="level-options"></div></details></div>
+      <label>Role focus<select id="job-role"><option value="">All roles</option><option value="exclude-fde">Exclude FDE</option><option value="exclude-related">Exclude FDE and related</option><option value="fde-all">FDE and related</option><option value="FDE">Forward deployed engineer</option><option value="FDE-related">FDE-related</option></select></label>
       <label>Pay<select id="job-basis"><option value="">All postings</option><option value="Ranked">Rankable pay only</option><option>Annual</option><option>Daily</option><option>Hourly</option><option>Missing</option><option>Check pay</option></select></label>
       <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option></select></label>
       <label>Sort<select id="job-sort"><option value="annual">Annualised pay ↓</option><option value="floor">Lower end of pay ↓</option><option value="title">Job title A–Z</option></select></label>
@@ -111,15 +134,27 @@ h1, h2, h3, p, figure { margin: 0; }
     <div class="job-pay-chart" id="job-chart"></div>
     <details class="job-method">
       <summary>How pay is ranked</summary>
-      <p>Ranges rank by midpoint. Daily rates use 220 billable days and hourly rates use 38 hours × 52 weeks. Annualised rates are comparison estimates. Single amounts, including “up to” and “from”, are shown as stated.</p>
+      <p id="job-pay-method">Contract pay uses a configurable 30% planning discount by default for costs such as super, leave and overhead. The discount changes the comparison figure and ranking. The original advertised rate is shown on each listing. Ranges rank by midpoint. Daily rates use 220 billable days and hourly rates use 38 hours × 52 weeks. Annualised rates are comparison estimates. Single amounts, including “up to” and “from”, are shown as stated.</p>
       <p>Pay figures retain their original wording and may include super, bonuses or different package terms. Where local context supports it, unmarked dollar amounts are treated as AUD and clearly annual amounts may have their period inferred. Unclear, conflicting and missing amounts appear after ranked jobs. “Up to” entries have no stated lower bound. Each row is a source posting. Reposts can appear on multiple boards.</p>
     </details>
   </figure>
 
-  <div class="job-results-head">
+  <nav class="job-views" id="job-views" aria-label="Job views">
+    <button type="button" data-job-view="browse" aria-pressed="true">Browse</button>
+    <button type="button" data-job-view="shortlist" aria-pressed="false">Shortlist</button>
+    <button type="button" data-job-view="hidden" aria-pressed="false">Hidden</button>
+    <button type="button" id="job-export">Export lists (JSON)</button>
+  </nav>
+  <p class="job-meta" id="job-storage-note" hidden>Browser storage is unavailable. Changes are kept until this tab closes.</p>
+  <div class="job-results-head" id="job-results">
     <h2 id="job-count" aria-live="polite">425 postings</h2>
     <span class="job-meta" id="job-paid"></span>
   </div>
+  <nav aria-label="Result pages above postings" class="job-nav">
+    <button type="button" id="job-previous-top">Previous</button>
+    <span id="job-page-top" class="job-meta"></span>
+    <button type="button" id="job-next-top">Next</button>
+  </nav>
   <div class="job-list" id="job-list" aria-label="Job postings"></div>
   <nav aria-label="Result pages" class="job-nav">
     <button type="button" id="job-previous">Previous</button>
@@ -141,7 +176,7 @@ h1, h2, h3, p, figure { margin: 0; }
   const records = await unpack("jobs-index");
   for (const [index, job] of records.entries()) {
     job.index = index;
-    job.search = [job.title, job.employer, job.location, job.board, job.work, ...job.regions, ...job.types, ...job.levels, job.role, ...job.tags].join(" ").toLowerCase();
+    job.search = [job.title, job.employer, job.location, job.board, job.work, job.remotePolicy, ...job.regions, ...job.types, ...job.levels, job.role, ...job.tags].join(" ").toLowerCase();
   }
   const form = root.querySelector("form");
   const query = find("job-query");
@@ -150,9 +185,13 @@ h1, h2, h3, p, figure { margin: 0; }
   const work = find("job-work");
   const level = find("job-level");
   const role = find("job-role");
-  for (const option of [...level.options]) {
-    if (option.value && !records.some(job => job.levels.includes(option.value))) option.remove();
+  const levels = ["Senior", "Staff", "Principal", "Lead", "Manager / Director", "Mid-level", "Junior", "Graduate / Entry", "Distinguished", "Unspecified"];
+  find("job-level-options").innerHTML = levels.filter(value => records.some(job => job.levels.includes(value)))
+    .map(value => '<label><input type="checkbox" name="job-level" value="' + value + '">' + (value === "Unspecified" ? "Level unspecified" : value) + "</label>").join("");
+  function selectedLevels() {
+    return [...level.querySelectorAll("input:checked")].map(input => input.value);
   }
+  const contractReduction = find("job-contract-reduction");
   const basis = find("job-basis");
   const board = find("job-board");
   const sort = find("job-sort");
@@ -161,31 +200,74 @@ h1, h2, h3, p, figure { margin: 0; }
   const next = find("job-next");
   const money = new Intl.NumberFormat("en-AU", {style:"currency", currency:"AUD", maximumFractionDigits:0});
   const escape = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-  const perPage = 6;
+  const perPage = 50;
   let page = 0;
   let detailLoad;
 
+  const viewNav = find("job-views");
+  const storageKey = "workbench-classic-demo-v1";
+  let view = "browse";
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(storageKey) || "{}") || {};
+  } catch {
+    find("job-storage-note").hidden = false;
+  }
+  const shortlisted = new Set(Array.isArray(saved.shortlist) ? saved.shortlist : []);
+  const hidden = new Set(Array.isArray(saved.hidden) ? saved.hidden : []);
+  if (Number.isFinite(saved.discount)) contractReduction.value = String(saved.discount);
+
+  function saveChoices() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({shortlist: [...shortlisted], hidden: [...hidden], discount: reduction()}));
+      find("job-storage-note").hidden = true;
+    } catch {
+      find("job-storage-note").hidden = false;
+    }
+  }
+  function inView(job, section) {
+    if (section === "hidden") return hidden.has(job.id);
+    return !hidden.has(job.id) && (section !== "shortlist" || shortlisted.has(job.id));
+  }
+  function renderViews() {
+    const names = {browse: "Browse", shortlist: "Shortlist", hidden: "Hidden"};
+    for (const button of viewNav.querySelectorAll("[data-job-view]")) {
+      const section = button.dataset.jobView;
+      const count = records.filter(job => inView(job, section)).length;
+      button.textContent = names[section] + " (" + count + ")";
+      button.setAttribute("aria-pressed", String(view === section));
+    }
+  }
   function selectedJobs() {
     const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const selected = selectedLevels();
     const matches = records.filter(job =>
-      terms.every(term => job.search.includes(term)) &&
+      inView(job, view) && terms.every(term => job.search.includes(term)) &&
       (!region.value || job.regions.includes(region.value)) &&
       (!type.value || job.types.includes(type.value)) &&
-      (!work.value || (work.value === "remote" ? job.work.startsWith("Remote") : job.work === work.value)) &&
-      (!level.value || job.levels.includes(level.value)) &&
-      (!role.value || (role.value === "fde-all" ? Boolean(job.role) : job.role === role.value)) &&
+      (!work.value || (work.value === "remote" ? job.work.startsWith("Remote") || job.remotePolicy === "Fully remote" : job.work === work.value || job.remotePolicy === work.value)) &&
+      (!selected.length || selected.some(value => job.levels.includes(value))) &&
+      (role.value === "exclude-fde" ? job.role !== "FDE" : role.value === "exclude-related" ? !job.role : !role.value || (role.value === "fde-all" ? Boolean(job.role) : job.role === role.value)) &&
       (!basis.value || job.pay.state === basis.value || job.pay.basis === basis.value) &&
       (!board.value || job.board === board.value)
     );
     if (sort.value === "title") return matches.sort((a,b) => a.title.localeCompare(b.title));
     return matches.sort((a,b) => rankValue(b) - rankValue(a) || a.title.localeCompare(b.title));
   }
+  function reduction() {
+    const percent = contractReduction.value === "" ? 30 : Number(contractReduction.value);
+    return Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 30;
+  }
+  function reductionFor(job) {
+    return job.types.includes("Contract") ? reduction() : 0;
+  }
   function rankValue(job, floor = sort.value === "floor") {
     const pay = job.pay;
     if (pay.state !== "Ranked") return pay.state === "Check pay" ? -1 : -2;
     if (floor && pay.bound === "up to") return -1;
     const useRate = basis.value === "Hourly" || basis.value === "Daily";
-    return useRate ? (floor ? pay.low : pay.mid) : (floor ? pay.annual_low : pay.annual);
+    const amount = useRate ? (floor ? pay.low : pay.mid) : (floor ? pay.annual_low : pay.annual);
+    return amount * (1 - reductionFor(job) / 100);
   }
   function moneyValue(amount, basisValue) {
     const suffix = basisValue === "Daily" ? "/day" : basisValue === "Hourly" ? "/hr" : "/yr";
@@ -200,7 +282,7 @@ h1, h2, h3, p, figure { margin: 0; }
       chartNode.innerHTML = '<p class="job-meta">No comparable pay in these results.</p>';
       return;
     }
-    const max = rankValue(top[0]);
+    const max = Math.max(1, rankValue(top[0]));
     chartNode.innerHTML = top.map(job => {
       const value = rankValue(job);
       return '<div class="job-chart-mark"><div class="job-chart-label"><span>' + escape(job.title) + ' · ' + escape(job.employer) +
@@ -209,7 +291,7 @@ h1, h2, h3, p, figure { margin: 0; }
     }).join("");
   }
   function jobTags(job) {
-    const tags = [...job.regions, ...job.types, job.work === "Unclear" ? "Work arrangement unclear" : job.work, ...job.levels.filter(value => value !== "Unspecified"), ...(job.role ? [job.role] : []), job.board, ...job.tags];
+    const tags = [...job.regions, ...job.types, job.work === "Unclear" ? "Work arrangement unclear" : job.work, ...(job.remotePolicy ? [job.remotePolicy] : []), ...job.levels.filter(value => value !== "Unspecified"), ...(job.role ? [job.role] : []), job.board, ...job.tags];
     return tags.map(tag => '<span class="job-tag' + (/^(Remote|Contract|FDE)/.test(tag) ? " accent" : "") + '">' + escape(tag) + "</span>").join("");
   }
   function payHtml(job) {
@@ -220,17 +302,30 @@ h1, h2, h3, p, figure { margin: 0; }
     const isEstimate = basisValue === "Annual" && pay.basis !== "Annual";
     const qualifier = pay.bound === "up to" ? "Up to " : pay.bound === "from" ? "From " : isEstimate ? "≈ " : "";
     const amount = rankValue(job, sort.value === "floor" && pay.bound !== "up to");
+    const discount = reductionFor(job);
     const basisLabel = isEstimate ? " annualised" : "";
-    return '<div class="job-pay"><strong>' + qualifier + moneyValue(amount, basisValue) + basisLabel + '</strong><small>' + escape(pay.raw) + '</small></div>';
+    const discountLabel = discount ? " · " + discount + "% contract discount" : "";
+    return '<div class="job-pay"><strong>' + qualifier + moneyValue(amount, basisValue) + basisLabel + '</strong><small>' + escape(pay.raw + discountLabel) + '</small></div>';
+  }
+  function jobActions(job) {
+    const key = escape(job.id);
+    const onList = shortlisted.has(job.id);
+    return '<div class="job-actions"><button type="button" data-job-id="' + key +
+      '" data-job-action="shortlist" aria-pressed="' + onList + '">' + (onList ? "Shortlisted" : "Shortlist") +
+      '</button><button type="button" data-job-id="' + key + '" data-job-action="hide">' +
+      (hidden.has(job.id) ? "Restore" : "Hide") + '</button></div>';
   }
   function row(job) {
     return '<article class="job-row"><div class="job-row-header"><div><h3><a href="' + escape(job.url) +
       '" target="_blank" rel="noopener noreferrer">' + escape(job.title) + '</a></h3><p class="job-company">' + escape(job.employer) +
       ' · ' + escape(job.location) + '</p></div>' + payHtml(job) + '</div><div class="job-row-footer"><div class="job-tags">' +
       jobTags(job) + '</div>' + (job.posted ? '<span class="job-meta">' + escape(job.posted) + '</span>' : '') +
-      '</div><details data-job-index="' + job.index + '"><summary>Full description and details</summary><div class="job-description"></div></details></article>';
+      jobActions(job) + '</div><details data-job-index="' + job.index + '"><summary>Full description and details</summary><div class="job-description"></div></details></article>';
   }
   function render() {
+    const count = selectedLevels().length;
+    find("job-level-summary").textContent = count ? count + (count === 1 ? " level selected" : " levels selected") : "All levels";
+    renderViews();
     const jobs = selectedJobs();
     const lastPage = Math.max(0, Math.ceil(jobs.length / perPage) - 1);
     page = Math.min(page, lastPage);
@@ -240,8 +335,9 @@ h1, h2, h3, p, figure { margin: 0; }
     find("job-count").textContent = jobs.length.toLocaleString("en-AU") + (jobs.length === 1 ? " posting" : " postings");
     find("job-paid").textContent = ranked + " with comparable pay";
     find("job-page").textContent = jobs.length ? (start + 1) + "–" + (start + current.length) + " of " + jobs.length : "No results";
-    prev.disabled = page === 0;
-    next.disabled = page === lastPage;
+    find("job-page-top").textContent = find("job-page").textContent;
+    find("job-previous-top").disabled = prev.disabled = page === 0;
+    find("job-next-top").disabled = next.disabled = page === lastPage;
     list.innerHTML = current.length ? current.map(row).join("") : '<p class="job-empty">No jobs match these filters.</p>';
     chart(jobs);
   }
@@ -277,10 +373,69 @@ h1, h2, h3, p, figure { margin: 0; }
       console.error(error);
     }
   }, true);
+  viewNav.addEventListener("click", event => {
+    const button = event.target.closest("[data-job-view]");
+    if (!button) return;
+    view = button.dataset.jobView;
+    page = 0;
+    render();
+  });
+  list.addEventListener("click", event => {
+    const button = event.target.closest("[data-job-action]");
+    if (!button) return;
+    const {jobId, jobAction} = button.dataset;
+    const set = jobAction === "shortlist" ? shortlisted : hidden;
+    if (set.has(jobId)) set.delete(jobId);
+    else set.add(jobId);
+    saveChoices();
+    const position = [...list.querySelectorAll('[data-job-action="' + jobAction + '"]')].indexOf(button);
+    render();
+    const controls = [...list.querySelectorAll('[data-job-action="' + jobAction + '"]')];
+    const target = controls.find(control => control.dataset.jobId === jobId) ||
+      controls[Math.min(position, controls.length - 1)] ||
+      viewNav.querySelector('[aria-pressed="true"]');
+    target?.focus({preventScroll: true});
+  });
+  find("job-export").addEventListener("click", () => {
+    function exportedJob(job) {
+      return {
+        id: job.id, title: job.title, employer: job.employer, url: job.url, board: job.board,
+        location: job.location, employment: job.types, levels: job.levels, work_arrangement: job.work,
+        remote_policy: job.remotePolicy || null, role_focus: job.role || null,
+        advertised_pay: job.pay.raw || null,
+        adjusted_annual_pay_aud: job.pay.state === "Ranked" ? Math.round(job.pay.annual * (1 - reductionFor(job) / 100)) : null,
+        hidden: hidden.has(job.id),
+      };
+    }
+    const payload = {schema: 1, exported_at: new Date().toISOString(),
+      contract_discount_percent: reduction(),
+      shortlist: records.filter(job => shortlisted.has(job.id)).map(exportedJob),
+      hidden: records.filter(job => hidden.has(job.id)).map(exportedJob),
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "job-search-lists.json";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  contractReduction.addEventListener("change", () => {
+    contractReduction.value = String(reduction());
+    saveChoices();
+  });
   form.addEventListener("submit", event => event.preventDefault());
   form.addEventListener("input", () => { page = 0; render(); });
-  prev.addEventListener("click", () => { page -= 1; render(); });
-  next.addEventListener("click", () => { page += 1; render(); });
+  function turnPage(step, scrollToResults) {
+    page += step;
+    render();
+    if (scrollToResults) find("job-results").scrollIntoView({block: "start"});
+  }
+  prev.addEventListener("click", () => turnPage(-1, true));
+  next.addEventListener("click", () => turnPage(1, true));
+  find("job-previous-top").addEventListener("click", () => turnPage(-1, false));
+  find("job-next-top").addEventListener("click", () => turnPage(1, false));
   render();
 })().catch(error => {
   document.getElementById("job-list").textContent = "The job report could not be loaded in this viewer.";
