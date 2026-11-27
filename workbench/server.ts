@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as core from "./lib/core.ts";
 import * as res from "./lib/resumes.ts";
 import * as imp from "./lib/importers.ts";
+import * as tailor from "./lib/tailor.ts";
 import { dataRoot, p, rel, WorkbenchError, REPO_ROOT, randomId, sha256 } from "./lib/store.ts";
 
 const HOST = "127.0.0.1";
@@ -30,8 +31,8 @@ function classify(relPath: string): { kind: string; id: string } | null {
   if (!relPath.endsWith(".json") || /\.(tmp|lock)$/.test(relPath) || relPath.includes(".tmp-")) return null;
   const base = parts[parts.length - 1].slice(0, -5);
   switch (parts[0]) {
-    case "jobs": return parts.length === 2 ? { kind: "job", id: base } : null;
-    case "job-state": return parts.length === 2 ? { kind: "jobState", id: base } : null;
+    case "jobs": return parts.length === 2 ? { kind: "job", id: core.idFromFile(base) } : null;
+    case "job-state": return parts.length === 2 ? { kind: "jobState", id: core.idFromFile(base) } : null;
     case "notes": return parts.length === 2 ? { kind: "note", id: base } : null;
     case "actions": return parts.length === 2 ? { kind: "action", id: base } : null;
     case "usage": return parts.length === 2 ? { kind: "usage", id: base } : null;
@@ -107,18 +108,19 @@ let lastScan = { files: 0, read: 0, ms: 0 };
 async function fullScan(quiet: boolean) {
   const t0 = Date.now();
   const files = new Set(await walk(dataRoot()));
-  let read = 0;
+  let read = 0; const readPaths: string[] = [];
   for (const f of files) {
+    if (!classify(f)) continue; // not a record (exports' PDF/DOCX, originals, backups): nothing to index
     let st: fs.Stats;
     try { st = await fsp.stat(path.join(dataRoot(), f)); } catch { continue; }
     const stamp = st.mtimeMs + ":" + st.size;
     if (stamps.get(f) === stamp && (index.has(f) || problems.has(f) || !classify(f))) continue; // unchanged since last read
-    read++;
+    read++; if (readPaths.length < 10) readPaths.push(f);
     await loadPath(f, { quiet });
     stamps.set(f, stamp);
   }
   for (const k of [...stamps.keys()]) if (!files.has(k)) stamps.delete(k);
-  lastScan = { files: files.size, read, ms: Date.now() - t0 };
+  lastScan = { files: files.size, read, ms: Date.now() - t0, read_paths: readPaths } as any;
   for (const k of [...index.keys()]) if (!files.has(k)) await loadPath(k, { quiet });
   for (const k of [...problems.keys()]) if (!files.has(k)) problems.delete(k);
 }
@@ -199,6 +201,9 @@ const routes: Route[] = [
   ["POST", /^\/api\/jobs\/batch$/, async (_m, b, _q, actor) => core.importJobsBatch(b.payload ?? b.jobs, { actor, board: b.board, round: b.round })],
   ["GET", /^\/api\/activity$/, async (_m, _b, q) => { await flushActivity(); return readActivity(Math.min(5000, Number(q.get("limit") || 300))); }],
   ["GET", /^\/api\/stale-drafts$/, async () => res.staleDrafts()],
+  ["POST", /^\/api\/tailor$/, async (_m, b, _q, actor) => tailor.buildForJob(b.job, { actor, rebuild: Boolean(b.rebuild), assign: b.assign || "if-unassigned" })],
+  ["GET", /^\/api\/refs\/([^/]+)\/text$/, async (m) => ({ text: tailor.plainText((await res.resolveRef(m[1])).content) })],
+  ["POST", /^\/api\/import\/ranking$/, async (_m, _b, _q, actor) => imp.importBulletRanking({ actor })],
   ["POST", /^\/api\/backup$/, async () => core.backupData({})],
   ["GET", /^\/api\/proposals$/, async (_m, _b, q) => res.listProposals(q.get("doc") || undefined)],
   ["POST", /^\/api\/docs\/([a-z0-9-]+)\/proposals$/, async (m, b, _q, actor) => res.proposeChange(m[1], { ops: b.ops, message: b.message, action: b.action, actor })],
@@ -284,11 +289,12 @@ const server = http.createServer(async (req, resp) => {
       resp.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); resp.end(html); return;
     }
     if ((m = url.pathname.match(/^\/(app\.js|styles\.css|icon\.svg)$/))) return sendFile(resp, path.join(PUBLIC, m[1]));
-    if (process.env.WORKBENCH_TEST === "1" && url.pathname === "/__test/ui-smoke.js") return sendFile(resp, path.join(path.dirname(fileURLToPath(import.meta.url)), "test", "ui-smoke.js"));
+    if (process.env.WORKBENCH_TEST === "1" && (m = url.pathname.match(/^\/__test\/(ui-smoke|parity)\.js$/))) return sendFile(resp, path.join(path.dirname(fileURLToPath(import.meta.url)), "test", m[1] + ".js"));
     for (const [method, re, fn] of routes) {
       if (req.method !== method) continue;
       const mm = url.pathname.match(re);
       if (!mm) continue;
+      for (let k = 1; k < mm.length; k++) if (mm[k]) mm[k] = decodeURIComponent(mm[k]);
       const body = method === "POST" ? await readBody(req) : {};
       const actor = String(req.headers["x-actor"] || body.actor || "editor").slice(0, 60);
       const result = await fn(mm, body, url.searchParams, actor);

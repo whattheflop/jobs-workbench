@@ -32,10 +32,25 @@ function toast(msg, err) { const t = $("#toast"); t.textContent = msg; t.classNa
 const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, true); console.error(e); } };
 
 // ---------------- state sync ----------------
+/** Same rule as the dashboard: researched pay replaces missing pay, or exact listing pay found by research. */
+function withPay(job) {
+  job.listingPay = job.pay;
+  const figure = job.researchPay;
+  if (figure && (job.payEvidence === "Exact listing pay found" || job.pay.state === "Missing")) {
+    const periods = { year: ["Annual", 1], day: ["Daily", 220], hour: ["Hourly", 1976] };
+    const unit = periods[figure.period];
+    const { low, high } = figure;
+    if (unit && Number.isFinite(low) && Number.isFinite(high) && high >= low && low > 0) {
+      const mid = (low + high) / 2;
+      job.pay = { state: figure.currency === "AUD" ? "Ranked" : "Check pay", basis: unit[0], low, high, mid, annual: mid * unit[1], annual_low: low * unit[1], researched: true, estimated: job.payEvidence !== "Exact listing pay found", note: job.listingPay.note };
+    }
+  }
+  return job;
+}
 const KIND = { job: "jobs", jobState: "jobState", note: "notes", action: "actions", doc: "docs", revision: "revisions", proposal: "proposals", variant: "variants", experience: "experiences", preset: "presets", usage: "usage", export: "exports" };
 function loadBootstrap(b) {
   for (const k of Object.values(KIND)) S[k].clear();
-  for (const j of b.jobs) S.jobs.set(j.id, j);
+  for (const j of b.jobs) S.jobs.set(j.id, withPay(j));
   for (const x of b.jobState) S.jobState.set(x.id, x);
   for (const x of b.notes) S.notes.set(x.id, x);
   for (const x of b.actions) S.actions.set(x.id, x);
@@ -60,7 +75,7 @@ function applyEvent(ev) {
   if (ev.kind === "libraryMeta") return;
   const map = S[KIND[ev.kind]];
   if (!map) return;
-  if (ev.op === "delete") map.delete(ev.id); else map.set(ev.id, ev.record);
+  if (ev.op === "delete") map.delete(ev.id); else map.set(ev.id, ev.kind === "job" ? withPay(ev.record) : ev.record);
   if (ev.kind === "job" && UI.detail.has(ev.id)) UI.detail.delete(ev.id);
 }
 let es, renderQueued = false, kindsChanged = new Set();
@@ -101,6 +116,7 @@ function renderAll(kinds) {
   if (UI.tab === "resumes" && (all || ["doc", "revision", "note", "variant", "experience", "job", "usage", "export", "action", "proposal", "jobState", "preset"].some(k => kinds.has(k)))) renderResumes();
   if (UI.tab === "library" && (all || ["variant", "experience", "preset", "doc"].some(k => kinds.has(k)))) renderLibrary();
   if (UI.tab === "queue" && (all || kinds.has("action"))) renderQueue();
+  if (UI.tab === "applications" && (all || ["job", "jobState", "doc", "revision", "note", "usage", "export", "proposal"].some(k => kinds.has(k)))) renderApplications();
   if (UI.tab === "activity") renderActivity();
 }
 function renderProblems() {
@@ -127,6 +143,7 @@ function restore(root, st) {
 // ======================= JOBS =======================
 const F = (id) => $("#" + id);
 function jobState(id) { return S.jobState.get(id) || { shortlisted: false, hidden: false, status: "new" }; }
+function payTier(job) { if (job.pay.state !== "Ranked") return 0; if (!job.pay.estimated) return 3; return job.payEvidence === "Market benchmark only" ? 1 : 2; }
 function searchText(j) { return [j.id, j.title, j.employer, j.location, j.board, j.work, j.remotePolicy, j.round, j.payEvidence, ...j.regions, ...j.types, ...j.levels, j.role, ...j.tags, jobState(j.id).status].join(" ").toLowerCase(); }
 const searchCache = new Map();
 function reduction() { const v = F("job-contract-reduction").value; const n = v === "" ? 30 : Number(v); return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 30; }
@@ -146,7 +163,7 @@ function inView(j, section) { const st = jobState(j.id); if (section === "hidden
 function selectedJobs() {
   const terms = F("job-query").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const lv = selectedLevels(), region = F("job-region").value, type = F("job-type").value, work = F("job-work").value, role = F("job-role").value,
-    basis = F("job-basis").value, round = F("job-round").value, training = F("job-training").value, evidence = F("job-evidence").value, board = F("job-board").value, status = F("job-status").value;
+    basis = F("job-basis").value, round = F("job-round").value, training = F("job-training").value, evidence = F("job-evidence").value, board = F("job-board").value, status = F("job-status").value, webGeo = F("job-web-geo").value, webDate = F("job-web-date").value;
   const m = [...S.jobs.values()].sort((a, b) => a.order - b.order).filter(j => {
     let hay = searchCache.get(j); if (!hay) { hay = searchText(j); searchCache.set(j, hay); }
     return inView(j, UI.view) && terms.every(t => hay.includes(t)) &&
@@ -154,18 +171,30 @@ function selectedJobs() {
       (!work || (work === "remote" ? j.work.startsWith("Remote") || j.remotePolicy === "Fully remote" : j.work === work || j.remotePolicy === work)) &&
       (!lv.length || lv.some(v => j.levels.includes(v))) &&
       (role === "exclude-fde" ? j.role !== "FDE" : role === "exclude-related" ? !j.role : !role || (role === "fde-all" ? Boolean(j.role) : j.role === role)) &&
-      (!basis || j.pay.state === basis || j.pay.basis === basis) && (!round || j.round === round) &&
+      (!basis || j.pay.state === basis || j.pay.basis === basis) &&
+      (!webGeo || j.geo === webGeo) && (!webDate || j.dateStatus === webDate) && (!round || j.round === round) &&
       (training === "skip" ? j.training !== "exclude" : training === "strict" ? !["exclude", "review"].includes(j.training) : training !== "vendor" || j.vendor) &&
       (evidence === "employer" ? Boolean(j.payEvidence) && j.payEvidence !== "Market benchmark only" : !evidence || j.payEvidence === evidence) &&
       (!board || j.board === board) && (!status || jobState(j.id).status === status);
   });
   if (F("job-sort").value === "title") return m.sort((a, b) => a.title.localeCompare(b.title));
   const order = { "Exact listing pay found": 3, "Employer pay evidence": 2, "Company pay history": 2, "Market benchmark only": 1 };
-  return m.sort((a, b) => rankValue(b) - rankValue(a) || (rankValue(a) < 0 ? (order[b.payEvidence] || 0) - (order[a.payEvidence] || 0) : 0) || a.title.localeCompare(b.title));
+  return m.sort((a, b) => payTier(b) - payTier(a) || rankValue(b) - rankValue(a) || (rankValue(a) < 0 ? (order[b.payEvidence] || 0) - (order[a.payEvidence] || 0) : 0) || a.title.localeCompare(b.title));
 }
 const moneyValue = (n, basis) => money.format(n) + (basis === "Daily" ? "/day" : basis === "Hourly" ? "/hr" : "/yr");
 function payHtml(j) {
   const pay = j.pay;
+  if (pay.researched) {
+    const f = j.researchPay;
+    const nf = new Intl.NumberFormat("en-AU", { maximumFractionDigits: 2 });
+    const range = nf.format(pay.low) + (pay.high === pay.low ? "" : "–" + nf.format(pay.high));
+    const currency = f.currency === "AUD" ? "A$" : f.currency ? f.currency + " " : "$";
+    const label = pay.estimated ? "Estimate · " + j.payEvidence : j.payEvidence;
+    const scope = [label, f.level, f.basis, !f.currency && "Currency unconfirmed"].filter(Boolean).join(" · ");
+    const comparison = pay.state === "Ranked" && (pay.basis !== "Annual" || reductionFor(j))
+      ? "<small>Comparison: " + moneyValue((F("job-sort").value === "floor" ? pay.annual_low : pay.annual) * (1 - reductionFor(j) / 100), "Annual") + "</small>" : "";
+    return `<div class="job-pay${pay.estimated ? " estimate" : ""}"><strong>${esc(currency + range + "/" + f.period)}</strong><small>${esc(scope)}</small>${comparison}</div>`;
+  }
   if (pay.state === "Missing") return `<div class="job-pay unranked"><strong>Pay undisclosed</strong><small>${esc(j.payEvidence || "")}</small></div>`;
   if (pay.state === "Check pay") return `<div class="job-pay unranked review"><strong>Pay needs confirmation</strong><small>${esc(pay.raw)}</small></div>`;
   const basisValue = ["Daily", "Hourly"].includes(F("job-basis").value) ? F("job-basis").value : "Annual";
@@ -189,13 +218,13 @@ function tagsHtml(j) {
 function jobRow(j) {
   const st = jobState(j.id), open = UI.open.has(j.id);
   return `<article class="job-row${open ? " open" : ""}" data-job="${esc(j.id)}" aria-expanded="${open}">
-    <div class="job-row-header"><div><h3><a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a></h3>
-    <p class="job-company">${esc(j.employer)} · ${esc(j.location)} · <span class="meta">${esc(j.id)}</span></p></div>${payHtml(j)}</div>
+    <div class="job-row-header"><div><h3><button type="button" class="job-title" data-toggle-job aria-expanded="${open}" aria-controls="detail-${esc(j.id)}" data-key="tt:${esc(j.id)}">${esc(j.title)}</button></h3>
+    <p class="job-company">${esc(j.employer)} · ${esc(j.location)} · <a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" title="Open the original ad in a new tab">Original ad ↗</a> · <span class="meta">${esc(j.id)}</span></p></div>${payHtml(j)}</div>
     <div class="job-row-footer"><div class="tags">${tagsHtml(j)}</div>${j.posted ? `<span class="meta">${esc(j.posted)}</span>` : ""}
-    <div class="job-actions"><button type="button" data-key="sl:${esc(j.id)}" data-act="shortlist" aria-pressed="${st.shortlisted}">${st.shortlisted ? "Shortlisted" : "Shortlist"}</button>
+    <div class="job-actions"><label class="status-pick" title="Status">Status <select class="compact" data-key="st:${esc(j.id)}" data-job-status="${esc(j.id)}">${S.statuses.map(x => `<option${x === st.status ? " selected" : ""}>${x}</option>`).join("")}</select></label><button type="button" data-key="sl:${esc(j.id)}" data-act="shortlist" aria-pressed="${st.shortlisted}">${st.shortlisted ? "Shortlisted" : "Shortlist"}</button>
     <button type="button" data-key="sr:${esc(j.id)}" data-act="stretch" aria-pressed="${Boolean(st.stretch)}">Stretch</button>
     <button type="button" data-key="hd:${esc(j.id)}" data-act="hide">${st.hidden ? "Restore" : "Reject / hide"}</button></div></div>
-    ${open ? `<div class="job-detail" data-detail="${esc(j.id)}">${detailHtml(j)}</div>` : ""}</article>`;
+    ${open ? `<div class="job-detail" id="detail-${esc(j.id)}" data-detail="${esc(j.id)}">${detailHtml(j)}</div>` : ""}</article>`;
 }
 function fact(label, v) { return v ? `<p><b>${esc(label)}</b>${esc(v)}</p>` : ""; }
 function notesHtml(target, { title = "Notes", sectionLabel } = {}) {
@@ -205,12 +234,12 @@ function notesHtml(target, { title = "Notes", sectionLabel } = {}) {
   const roots = list.filter(n => !n.parent || !list.some(m => m.id === n.parent));
   const one = (n, reply) => `<div class="note ${esc(n.kind)}${n.resolved ? " resolved" : ""}${reply ? " reply" : ""}">
       <div class="who">${esc(n.author)} · ${new Date(n.created_at).toLocaleString("en-AU")} · ${esc(n.kind)}${n.verdict ? " · " + esc(n.verdict) : ""}${n.target.section ? " · " + esc(n.target.section) : ""}${(n.edits || []).length ? " · edited" : ""} · <code>${esc(n.id)}</code></div>
-      <pre>${esc(n.body)}</pre><div class="row"><button type="button" data-note-resolve="${esc(n.id)}" data-rev="${n.rev}">${n.resolved ? "Reopen" : "Resolve"}</button><button type="button" data-note-reply="${esc(n.id)}">Reply</button><button type="button" data-note-edit="${esc(n.id)}">Edit</button></div></div>`;
+      <pre>${esc(n.body)}</pre><div class="row note-actions"><button type="button" data-note-resolve="${esc(n.id)}" data-rev="${n.rev}">${n.resolved ? "Reopen" : "Resolve"}</button><button type="button" data-note-reply="${esc(n.id)}">Reply</button><button type="button" data-note-edit="${esc(n.id)}">Edit</button></div></div>`;
   const thread = (n) => one(n, false) + list.filter(m => m.parent === n.id).map(m => one(m, true)).join("");
-  return `<div class="notes"><h4>${esc(title)}${sectionLabel ? " · " + esc(sectionLabel) : ""}</h4>${roots.map(thread).join("") || '<p class="meta">None yet.</p>'}
-    <textarea rows="2" data-key="note:${esc(tkey)}" data-note-draft="${esc(tkey)}" placeholder="Add a note or instruction…">${esc(draft)}</textarea>
-    <div class="row"><select data-note-kind="${esc(tkey)}"><option value="note">Note</option><option value="instruction">Instruction for agents</option>${target.type === "revision" || target.type === "doc" ? '<option value="review:approve">Review: approve</option><option value="review:changes-requested">Review: changes requested</option>' : ""}</select>
-    <button type="button" data-note-add="${esc(tkey)}" data-target='${esc(JSON.stringify(target))}'>Add</button></div></div>`;
+  return `<div class="notes"><div class="box-head"><h4>${esc(title)}${sectionLabel ? " · " + esc(sectionLabel) : ""}</h4>${list.length ? `<span class="meta">${list.filter(n => !n.resolved).length} open</span>` : ""}</div>${roots.map(thread).join("")}
+    <textarea rows="2" class="compact" data-key="note:${esc(tkey)}" data-note-draft="${esc(tkey)}" placeholder="Add a note or instruction…">${esc(draft)}</textarea>
+    <div class="row nowrap"><select class="compact" data-note-kind="${esc(tkey)}" aria-label="Note type"><option value="note">Note</option><option value="instruction">Instruction for agents</option>${target.type === "revision" || target.type === "doc" ? '<option value="review:approve">Review: approve</option><option value="review:changes-requested">Review: changes requested</option>' : ""}</select>
+    <span class="spacer"></span><button type="button" class="small" data-note-add="${esc(tkey)}" data-target='${esc(JSON.stringify(target))}'>Add</button></div></div>`;
 }
 function detailHtml(j) {
   const d = UI.detail.get(j.id);
@@ -226,22 +255,22 @@ function detailHtml(j) {
   const docOptions = [...S.docs.values()].filter(x => x.kind !== "master").map(x => `<option value="${esc(x.id)}">${esc(x.kind === "library" ? "Saved · " : "Draft · ")}${esc(x.title)}</option>`).join("");
   return `<div><div class="facts">${fact("Résumé fit", det.fit)}${fact("Role focus", det.role_note)}${fact("Pay notes", [j.pay.note, det.pay_note, det.pay_source].filter(Boolean).join("\n"))}
       ${fact(pr.label, pr.figure)}${fact("Industry benchmark", pr.market)}${fact("Comparison", pr.comparison)}${links ? `<p><b>Pay sources</b>${links}</p>` : ""}
-      ${fact("Employment and duration", [det.employment, det.duration].filter(Boolean).join("\n"))}${fact("Work arrangement", det.work)}${fact("Eligibility", det.eligibility)}
-      ${fact("Closing date", det.closing)}${fact("Application route", det.application)}${fact("Source", `${d.source?.file || d.source?.kind} · ${d.source?.round || ""}`)}${fact("Description SHA-256", d.description_sha256?.slice(0, 16) + "…")}</div>
+      ${fact("Employment and duration", [det.employment, det.duration].filter(Boolean).join("\n"))}${fact("Posting-date evidence", det.date_evidence)}${fact("Work arrangement", det.work)}${fact("Eligibility", det.eligibility)}
+      ${fact("Closing date", det.closing)}${fact("Application route", det.application)}${fact("Source", `${d.source?.file || d.source?.kind} · ${d.source?.round || ""}`)}${fact("Web search group", d.source?.group ? d.source.group.replace(/_/g, " ") + (d.raw?.geography ? " · " + d.raw.geography : "") : "")}${fact("Raw ad capture", d.source?.raw_ad_file || "")}${fact("Location qualifiers", d.raw?.location_uncertainty && d.raw.location_uncertainty !== "None" ? d.raw.location_uncertainty : "")}${fact("Description SHA-256", d.description_sha256?.slice(0, 16) + "…")}</div>
       <h4>Full job description</h4><div class="desc" tabindex="0">${esc(d.description)}</div>
       ${d.role_tags ? `<p class="meta">Role tag: ${esc(d.role_tags.record.disposition)} · ${esc((d.role_tags.record.tags || []).join(", "))} — ${esc(d.role_tags.record.reason)}</p>` : ""}</div>
     <div class="stack">
-      <div class="side-box"><h4>Status</h4><select data-key="st:${esc(j.id)}" data-job-status="${esc(j.id)}">${S.statuses.map(s => `<option${s === st.status ? " selected" : ""}>${s}</option>`).join("")}</select></div>
-      <div class="side-box"><h4>Résumé for this job</h4>
-        <p>${resolved.implicit ? `Resolves to the <b>master</b> by reference (<code>${esc(resolved.revision)}</code>). Nothing has been assigned or generated.` : `Assigned: <b>${esc(assignedDoc?.title || resolved.doc)}</b> (<code>${esc(resolved.revision)}</code>)`}</p>
-        <div class="row"><select data-key="as:${esc(j.id)}" data-assign-select="${esc(j.id)}"><option value="">Choose a saved résumé or draft…</option>${docOptions}</select><button type="button" data-assign="${esc(j.id)}">Assign</button>${st.assigned_doc ? `<button type="button" data-unassign="${esc(j.id)}">Clear (back to master)</button>` : ""}</div>
-        <div class="row"><button type="button" class="primary" data-start-draft="${esc(j.id)}">Start job draft from master</button>${st.assigned_doc ? `<button type="button" data-open-doc="${esc(st.assigned_doc)}">Open assigned</button>` : ""}</div>
-        ${drafts.length ? `<p class="meta">Drafts for this job: ${drafts.map(x => `<a href="#" data-open-doc="${esc(x.id)}">${esc(x.title)}</a>`).join(", ")}</p>` : ""}
-        <details><summary>Request agent tailoring</summary><p class="meta">Creates a file-backed action in the agent queue (pending → claimed → completed). No model is called from this page.</p>
-          <textarea rows="3" data-key="tr:${esc(j.id)}" data-tailor-text="${esc(j.id)}" placeholder="Instructions, e.g. emphasise API integration">${esc(UI.pending.get("tr:" + j.id) || "")}</textarea>
-          <label class="meta">Draft to edit<select data-tailor-doc="${esc(j.id)}"><option value="">(agent creates a new draft from master)</option>${drafts.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select></label>
-          <button type="button" data-tailor="${esc(j.id)}">Queue request</button></details>
-        ${(() => { const pend = [...S.proposals.values()].filter(p => p.status === "pending" && drafts.some(x => x.id === p.doc)); return pend.length ? `<div class="meta stale">${pend.length} agent proposal(s) waiting for review in ${pend.map(p => `<a href="#" data-open-doc="${esc(p.doc)}">${esc(S.docs.get(p.doc)?.title || p.doc)}</a>`).join(", ")}</div>` : ""; })()}
+      <div class="side-box">
+        <div class="box-head"><h4>Résumé</h4><span class="meta">${resolved.implicit ? `Master by reference · <code>${esc(resolved.revision)}</code>` : `Assigned · <code>${esc(resolved.revision)}</code>`}</span></div>
+        ${resolved.implicit ? "" : `<p class="assigned"><b>${esc(assignedDoc?.title || resolved.doc)}</b></p>`}
+        <div class="row nowrap"><select class="compact grow" data-key="as:${esc(j.id)}" data-assign-select="${esc(j.id)}" aria-label="Saved résumé or draft to assign"><option value="">Assign a saved résumé or draft…</option>${docOptions}</select><button type="button" class="small" data-assign="${esc(j.id)}">Assign</button></div>
+        <div class="row"><button type="button" class="primary small" data-start-draft="${esc(j.id)}">Start draft from master</button>${st.assigned_doc ? `<button type="button" class="small" data-open-doc="${esc(st.assigned_doc)}">Open</button><button type="button" class="small" data-unassign="${esc(j.id)}" title="Back to the master by reference">Clear</button>` : ""}</div>
+        ${drafts.length ? `<p class="meta">Drafts: ${drafts.map(x => `<a href="#" data-open-doc="${esc(x.id)}">${esc(x.title)}</a>`).join(", ")}</p>` : ""}
+        <details class="mini"><summary>Request agent tailoring</summary>
+          <textarea rows="2" class="compact" data-key="tr:${esc(j.id)}" data-tailor-text="${esc(j.id)}" placeholder="Instructions, e.g. emphasise API integration">${esc(UI.pending.get("tr:" + j.id) || "")}</textarea>
+          <div class="row nowrap"><select class="compact grow" data-tailor-doc="${esc(j.id)}" aria-label="Draft to edit"><option value="">Agent starts a new draft from master</option>${drafts.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select><button type="button" class="small" data-tailor="${esc(j.id)}">Queue</button></div>
+          <p class="meta">Creates a queued action; the agent's changes come back as a proposal for you to review. No model is called from this page.</p></details>
+        ${(() => { const pend = [...S.proposals.values()].filter(p => p.status === "pending" && drafts.some(x => x.id === p.doc)); return pend.length ? `<div class="meta stale">${pend.length} proposal(s) to review in ${pend.map(p => `<a href="#" data-open-doc="${esc(p.doc)}">${esc(S.docs.get(p.doc)?.title || p.doc)}</a>`).join(", ")}</div>` : ""; })()}
         ${actions.length ? `<div class="meta">${actions.map(a => `${esc(a.title)}: <b>${esc(a.state)}</b>${a.claim ? " by " + esc(a.claim.agent) : ""}`).join("<br>")}</div>` : ""}
         ${usage.length ? `<div class="meta">Used: ${usage.map(u => `<code>${esc(u.revision)}</code> (${esc(u.recorded_by)}, ${new Date(u.recorded_at).toLocaleDateString("en-AU")})`).join(", ")}</div>` : ""}
       </div>
@@ -262,10 +291,10 @@ function renderViews() {
 function renderChart(jobs) {
   const basisValue = ["Hourly", "Daily"].includes(F("job-basis").value) ? F("job-basis").value : "Annual";
   $("#job-chart-units").textContent = basisValue === "Hourly" ? "AUD per hour" : basisValue === "Daily" ? "AUD per day" : "AUD per year equivalent";
-  const top = jobs.filter(j => rankValue(j) >= 0).sort((a, b) => rankValue(b) - rankValue(a)).slice(0, 3);
+  const top = jobs.filter(j => rankValue(j) >= 0).sort((a, b) => payTier(b) - payTier(a) || rankValue(b) - rankValue(a)).slice(0, 3);
   if (!top.length) { $("#job-chart").innerHTML = '<p class="meta">No comparable pay in these results.</p>'; return; }
-  const max = Math.max(1, rankValue(top[0]));
-  $("#job-chart").innerHTML = top.map(j => `<div><div class="chart-label"><span>${esc(j.title)} · ${esc(j.employer)}</span><b>${moneyValue(rankValue(j), basisValue)}</b></div><div class="chart-track"><div class="chart-bar" style="width:${(rankValue(j) / max * 100).toFixed(1)}%"></div></div></div>`).join("");
+  const max = Math.max(1, ...top.map(j => rankValue(j)));
+  $("#job-chart").innerHTML = top.map(j => `<div><div class="chart-label"><span>${esc(j.title)} · ${esc(j.employer)}</span><b class="${j.pay.estimated ? "estimate" : ""}">${j.pay.estimated ? "Est. " : ""}${moneyValue(rankValue(j), basisValue)}</b></div><div class="chart-track"><div class="chart-bar" style="width:${(rankValue(j) / max * 100).toFixed(1)}%"></div></div></div>`).join("");
 }
 function renderJobs({ preserve } = {}) {
   const root = $("#view-jobs");
@@ -373,7 +402,9 @@ function setupJobs() {
       UI.pending.delete("tr:" + id); $(`[data-tailor-text="${CSS.escape(id)}"]`).value = "";
       return toast(`Queued ${a.id} (pending). Agents: node workbench/cli.ts actions claim ${a.id} --agent NAME`);
     }
-    if (btn) return;
+    if (btn && !t.closest("[data-toggle-job]")) return;
+    // only the row's top area (title, company, pay, tags) opens and closes it; clicks in the details never collapse it
+    if (!t.closest("[data-toggle-job]") && !t.closest(".job-row-header, .job-row-footer")) return;
     // whole-row toggle
     if (UI.open.has(id)) UI.open.delete(id); else UI.open.add(id);
     renderJobs({ preserve: true });
@@ -548,6 +579,25 @@ function proposalsHtml(doc) {
     ${p.status === "pending" ? `<div class="row"><button type="button" data-prop="preview" data-id="${esc(p.id)}">Preview diff + page</button><button type="button" class="primary" data-prop="accept" data-id="${esc(p.id)}">Accept</button><button type="button" data-prop="accept-commit" data-id="${esc(p.id)}">Accept &amp; commit</button><button type="button" class="danger" data-prop="reject" data-id="${esc(p.id)}">Reject</button></div>` : ""}</div>`;
   return `<h3>Proposals (${pend.length} pending)</h3>${pend.map(card).join("")}${done.length ? `<details><summary class="meta">${done.length} decided</summary>${done.map(card).join("")}</details>` : ""}`;
 }
+const LANE_LABEL = { "applied-ai": "Applied AI", "backend-api": "Backend/API", platform: "Platform", product: "Product", "tech-lead": "Tech lead", "developer-tools": "Developer tools" };
+const rankOf = (v) => v.ranking?.rank ?? 999;
+function rankBadge(v) {
+  if (!v.ranking) return '<span class="pill">unranked</span>';
+  const r = v.ranking;
+  return `<span class="pill rank ${esc(r.band)}" title="${esc(r.assessment || "")}">#${r.rank} · ${esc(r.band)}</span>${(r.role_tags || []).map(t => `<span class="pill">${esc(t)}</span>`).join("")}${r.ranked_wording_matches === false ? '<span class="pill warn" title="The ranked wording differs from the current text">wording changed since ranking</span>' : ""}`;
+}
+/** Which role types a posting reads as (from its title and text). Used to prefer bullets ranked for those roles. */
+function jobLanes(d) {
+  const t = ((d.normalized?.title || "") + " ").toLowerCase(), all = (t + " " + (d.description || "")).toLowerCase();
+  const lanes = new Set();
+  if (/\b(ai|ml|llm|genai|agent|agentic|machine learning|applied ai|rag)\b/.test(t) || (all.match(/\b(llm|agents?|agentic|rag|evals?|genai|generative)\b/g) || []).length >= 4) lanes.add("applied-ai");
+  if (/back[- ]?end|api|java|kotlin|go\b|python|distributed|integration/.test(t) || /\b(apis?|microservices|distributed systems|kafka)\b/.test(all)) lanes.add("backend-api");
+  if (/platform|infrastructure|sre|devops|cloud|reliability/.test(t) || (all.match(/\b(kubernetes|terraform|infrastructure|platform|ci\/cd)\b/g) || []).length >= 3) lanes.add("platform");
+  if (/developer (productivity|experience|tools)|tooling|dx\b|enablement/.test(all)) lanes.add("developer-tools");
+  if (/\b(lead|staff|principal|head|manager)\b/.test(t)) lanes.add("tech-lead");
+  if (/product|full[- ]?stack|front[- ]?end/.test(t)) lanes.add("product");
+  return [...lanes];
+}
 const STOP = new Set("the and for with you our are will that this from your have has work team role into across using about their they who can able not but all any also its use new more what such years year".split(" "));
 const toks = (t) => new Set((String(t).toLowerCase().match(/[a-z][a-z0-9+#.]{2,}/g) || []).map(w => w.replace(/\.$/, "")).filter(w => !STOP.has(w)));
 function suggestionsFor(doc, jobId) {
@@ -556,10 +606,16 @@ function suggestionsFor(doc, jobId) {
   const used = new Set(); const bulletsByAch = new Map();
   for (const s of doc.working.content.sections) for (const e of s.entries || []) for (const b of [...e.bullets, ...(e.roles || []).flatMap(r => r.bullets)]) { if (b.variant) used.add(b.variant); if (b.achievement) bulletsByAch.set(b.achievement, b); }
   const preset = [...S.presets.values()].find(p => (p.posting_ids || []).includes(jobId));
+  const lanes = jobLanes(d);
   return [...S.variants.values()].filter(v => v.status !== "retired" && !used.has(v.id)).map(v => {
     const vt = toks(v.text); const hits = [...vt].filter(w => jt.has(w));
-    return { v, hits, score: hits.length / Math.sqrt(vt.size || 1) + (preset?.priority_variants.includes(v.id) ? 1 : 0), preset: Boolean(preset?.priority_variants.includes(v.id)), bullet: bulletsByAch.get(v.experience + "/" + v.achievement) };
-  }).filter(x => x.hits.length >= 2 || x.preset).sort((a, b) => b.score - a.score).slice(0, 10);
+    const fits = (v.ranking?.role_lanes || []).filter(l => lanes.includes(l));
+    const rankScore = v.ranking ? (v.ranking.of + 1 - v.ranking.rank) / v.ranking.of : 0;   // 1 for #1 … ~0 for last
+    // reviewed rank dominates; shared words with the posting and role fit refine it
+    const overlap = Math.min(1.5, hits.length / Math.sqrt(vt.size || 1));
+    const score = 3 * rankScore + overlap + (fits.length ? 1 : 0) + (preset?.priority_variants.includes(v.id) ? 0.5 : 0);
+    return { v, hits, fits, score, preset: Boolean(preset?.priority_variants.includes(v.id)), bullet: bulletsByAch.get(v.experience + "/" + v.achievement) };
+  }).filter(x => x.hits.length >= 2 || x.preset || x.fits.length).sort((a, b) => b.score - a.score).slice(0, 10);
 }
 function jobContextHtml(doc, jobId) {
   const d = UI.detail.get(jobId); if (!d) return '<p class="meta">Loading job…</p>';
@@ -569,8 +625,9 @@ function jobContextHtml(doc, jobId) {
   const open = UI.suggestFor === jobId;
   return `${list("Requirements", raw.requirements)}${list("Responsibilities", raw.responsibilities)}${list("Preferred", raw.preferred_qualifications || raw.preferred)}
     ${preset ? `<p class="meta">A reference preset mentions this posting (<b>${esc(preset.target)}</b>): ${esc(preset.priority_variants.join(", "))}. It is not applied automatically.</p>` : ""}
+    <p class="meta">Reads as: ${jobLanes(d).map(l => `<span class="pill">${esc(LANE_LABEL[l])}</span>`).join(" ") || "no clear role type"}</p>
     <button type="button" data-suggest="${esc(jobId)}">${open ? "Hide" : "Suggest"} library variants for this job</button>
-    ${open ? suggestionsFor(doc, jobId).map((x, i) => `<div class="suggest"><div>${esc(x.v.text)}</div><div class="meta">${esc(x.v.id)} · ${x.preset ? "in preset · " : ""}matches: ${esc(x.hits.slice(0, 8).join(", ") || "—")}</div>
+    ${open ? suggestionsFor(doc, jobId).map((x, i) => `<div class="suggest"><div>${esc(x.v.text)}</div><div class="meta">${rankBadge(x.v)} ${esc(x.v.id)} · ${x.fits.length ? "fits " + esc(x.fits.map(l => LANE_LABEL[l]).join(", ")) + " · " : ""}${x.preset ? "in preset · " : ""}matches: ${esc(x.hits.slice(0, 8).join(", ") || "—")}</div>
       <div class="row">${x.bullet ? `<span class="meta">would replace: “${esc(x.bullet.text.slice(0, 70))}…”</span>` : `<span class="meta">would be added to ${esc(x.v.experience)}</span>`}
       <button type="button" data-sugg="preview" data-vid="${esc(x.v.id)}">Preview page</button><button type="button" data-sugg="use" data-vid="${esc(x.v.id)}">Use</button></div></div>`).join("") || '<p class="meta">No variants share enough terms with this posting.</p>' : ""}`;
 }
@@ -749,10 +806,10 @@ function swapPicker(bulletId) {
   const exp = exps.find(e => e.id === expId) || exps.find(e => f.e.org && e.organisation_or_project.toLowerCase().includes(f.e.org.toLowerCase().split(" ")[0]));
   const own = (f.b.achievement || "").split("/")[1];
   const achs = exp ? [...exp.achievements].sort((x, y) => (y.id === own) - (x.id === own)) : [];
-  const vlist = (a) => [...S.variants.values()].filter(v => v.experience === exp.id && v.achievement === a.id && v.status !== "retired");
+  const vlist = (a) => [...S.variants.values()].filter(v => v.experience === exp.id && v.achievement === a.id && v.status !== "retired").sort((x, y) => rankOf(x) - rankOf(y));
   modal(`<h3>Replace bullet</h3><p class="meta">Current: ${esc(f.b.text)}</p>
     ${exp ? achs.map(a => `<h4>${esc(a.id)} <span class="meta">evidence: ${esc(a.evidence)}${a.id === (f.b.achievement || "").split("/")[1] ? " · same achievement" : ""}</span></h4>
-      ${vlist(a).map(v => `<div class="variant"><div>${esc(v.text)}</div><div class="row"><span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}</span><span class="meta">${esc(v.id)} · ${esc(v.target)}</span>
+      ${vlist(a).map(v => `<div class="variant"><div>${esc(v.text)}</div><div class="row"><span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}</span>${rankBadge(v)}<span class="meta">${esc(v.id)} · ${esc(v.target)}</span>
         <button type="button" data-pick='${esc(JSON.stringify({ text: v.text, variant: v.id, achievement: exp.id + "/" + a.id }))}' data-mode="preview">Preview rendered</button><button type="button" data-pick='${esc(JSON.stringify({ text: v.text, variant: v.id, achievement: exp.id + "/" + a.id }))}' data-mode="apply">Use</button></div></div>`).join("")}
       <details><summary class="meta">${(a.draft_wordings || []).length} historical wordings</summary>${(a.draft_wordings || []).map(w => `<div class="variant"><div>${esc(w.text)}</div><div class="row"><span class="meta">${esc((w.sources || []).map(s => s.document + " ¶" + s.paragraph).join(", "))}</span>
         <button type="button" data-pick='${esc(JSON.stringify({ text: w.text, achievement: exp.id + "/" + a.id }))}' data-mode="preview">Preview rendered</button><button type="button" data-pick='${esc(JSON.stringify({ text: w.text, achievement: exp.id + "/" + a.id }))}' data-mode="apply">Use</button></div></div>`).join("")}</details>`).join("") : '<p class="meta">No library experience matches this entry.</p>'}`);
@@ -842,19 +899,26 @@ function renderLibrary() {
   const root = $("#library"); const st = capture(root);
   const exps = [...S.experiences.values()].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
   const presets = [...S.presets.values()];
-  const F = UI.libFilter || (UI.libFilter = { q: "", lane: "", status: "" });
+  const F = UI.libFilter || (UI.libFilter = { q: "", lane: "", status: "", role: "", band: "", sort: "achievement" });
   const lanes = [...new Set([...S.variants.values()].map(v => v.target))].sort();
   const usage = new Map();
   for (const d of S.docs.values()) for (const sct of d.working.content.sections) for (const e of sct.entries || []) for (const b of [...e.bullets, ...(e.roles || []).flatMap(r => r.bullets)]) if (b.variant) { if (!usage.has(b.variant)) usage.set(b.variant, new Set()); usage.get(b.variant).add(d.id); }
-  const show = (v) => (!F.lane || v.target === F.lane) && (!F.status || v.status === F.status) && (!F.q || (v.text + " " + v.id).toLowerCase().includes(F.q.toLowerCase()));
+  const show = (v) => (!F.lane || v.target === F.lane) && (!F.status || v.status === F.status) && (!F.q || (v.text + " " + v.id).toLowerCase().includes(F.q.toLowerCase())) &&
+    (!F.role || (v.ranking?.role_lanes || []).includes(F.role)) && (!F.band || (F.band === "unranked" ? !v.ranking : v.ranking?.band === F.band));
+  const rankedMeta = [...S.variants.values()].find(v => v.ranking)?.ranking;
   root.innerHTML = `<div class="panel lib-filter"><label>Search<input data-key="lib-q" data-libf="q" value="${esc(F.q)}"></label><label>Lane<select data-libf="lane"><option value="">All lanes</option>${lanes.map(l => `<option${l === F.lane ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
-    <label>Status<select data-libf="status"><option value="">Any status</option>${["curated", "proposed", "retired"].map(x => `<option${x === F.status ? " selected" : ""}>${x}</option>`).join("")}</select></label><span class="meta">${[...S.variants.values()].filter(show).length} of ${S.variants.size} variants shown</span></div>
+    <label>Role fit<select data-libf="role"><option value="">Any role</option>${Object.entries(LANE_LABEL).map(([k, l]) => `<option value="${k}"${k === F.role ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+    <label>Rank band<select data-libf="band"><option value="">Any band</option>${["lead", "supporting", "selective", "unranked"].map(x => `<option${x === F.band ? " selected" : ""}>${x}</option>`).join("")}</select></label>
+    <label>View<select data-libf="sort"><option value="achievement"${F.sort === "achievement" ? " selected" : ""}>By role and achievement</option><option value="rank"${F.sort === "rank" ? " selected" : ""}>Ranked list</option></select></label>
+    <label>Status<select data-libf="status"><option value="">Any status</option>${["curated", "proposed", "retired"].map(x => `<option${x === F.status ? " selected" : ""}>${x}</option>`).join("")}</select></label><span class="meta">${[...S.variants.values()].filter(show).length} of ${S.variants.size} variants shown${rankedMeta ? ` · ranking from <a href="/files/context/BULLET-RANKING.md" target="_blank">BULLET-RANKING.md</a>` : " · no ranking imported"}</span><button type="button" data-reimport-ranking>Re-import ranking</button></div>
   <div class="panel"><h2>Bullet library</h2><p class="meta">${esc(S.libraryMeta.meta?.usage || "")}</p>
     <p class="meta">${S.variants.size} variants · ${exps.reduce((n, e) => n + e.achievements.reduce((m, a) => m + (a.draft_wordings || []).length, 0), 0)} historical wordings · evidence: <a href="/files/context/EVIDENCE.md" target="_blank">EVIDENCE.md</a>, <a href="/files/context/claims.json" target="_blank">claims.json</a></p></div>
-    ${exps.map(e => `<div class="panel"><h3>${esc(e.organisation_or_project)} · ${esc(e.title)} <span class="meta">${esc(e.dates)}</span></h3>
+    ${F.sort === "rank" ? `<div class="panel"><h3>Ranked list</h3><table class="simple ranked"><tr><th>#</th><th>Bullet</th><th>Role</th><th>Fit</th><th>Status</th></tr>${[...S.variants.values()].filter(show).sort((a, b) => rankOf(a) - rankOf(b) || a.id.localeCompare(b.id)).map(v => `<tr data-ranked-row="${esc(v.id)}"><td><b>${v.ranking ? "#" + v.ranking.rank : "—"}</b><br><span class="meta">${esc(v.ranking?.band || "unranked")}</span></td><td>${esc(v.text)}<div class="meta">${esc(v.id)}${v.ranking?.assessment ? " · " + esc(v.ranking.assessment) : ""}</div></td><td>${esc(S.experiences.get(v.experience)?.organisation_or_project || v.experience)}</td><td>${(v.ranking?.role_tags || []).map(t => `<span class="pill">${esc(t)}</span>`).join(" ")}</td><td><span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}</span></td></tr>`).join("")}</table></div>` : exps.map(e => `<div class="panel"><h3>${esc(e.organisation_or_project)} · ${esc(e.title)} <span class="meta">${esc(e.dates)}</span></h3>
       ${e.achievements.map(a => `<h4>${esc(a.id)} <span class="meta">evidence: ${esc(a.evidence)}${a.evidence_status ? " · " + esc(a.evidence_status) : ""}</span></h4>
-        ${[...S.variants.values()].filter(v => v.experience === e.id && v.achievement === a.id && show(v)).map(v => `<div class="variant ${esc(v.status)}">
+        ${[...S.variants.values()].filter(v => v.experience === e.id && v.achievement === a.id && show(v)).sort((x, y) => rankOf(x) - rankOf(y)).map(v => `<div class="variant ${esc(v.status)}">
+          <div class="row">${rankBadge(v)}</div>
           ${fieldHtml(`variant|${v.id}`, `${v.id} · ${v.target} · rev ${v.rev}`, UI.pending.get(`variant|${v.id}`)?.value ?? v.text)}
+          ${v.ranking?.assessment ? `<p class="meta assessment">${esc(v.ranking.assessment)}</p>` : ""}
           <div class="row"><span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}</span><span class="meta">${esc(v.provenance?.kind || "")}${v.provenance?.by ? " by " + esc(v.provenance.by) : ""}${(v.history || []).length ? ` · ${v.history.length} earlier wording(s)` : ""}${usage.has(v.id) ? ` · used in ${[...usage.get(v.id)].map(id => `<a href="#" data-open-doc="${esc(id)}">${esc(S.docs.get(id)?.title || id)}</a>`).join(", ")}` : " · not used in any working copy"}</span>
           <button type="button" data-vsave="${esc(v.id)}" data-rev="${v.rev}">Save text</button><select data-vstatus="${esc(v.id)}" data-rev="${v.rev}">${["curated", "proposed", "retired"].map(s => `<option${s === v.status ? " selected" : ""}>${s}</option>`).join("")}</select></div></div>`).join("")}
         <details><summary class="meta">${(a.draft_wordings || []).length} historical wordings</summary>${(a.draft_wordings || []).map(w => `<div class="variant">${esc(w.text)} <span class="meta">${esc((w.sources || []).map(s => s.document + " ¶" + s.paragraph).join(", "))}</span></div>`).join("")}</details>
@@ -870,6 +934,7 @@ function setupLibrary() {
   });
   root.addEventListener("click", guard(async (e) => {
     if (e.target.closest("[data-open-doc]")) { e.preventDefault(); return openDoc(e.target.closest("[data-open-doc]").dataset.openDoc); }
+    if (e.target.closest("[data-reimport-ranking]")) { const r = await api("POST", "/api/import/ranking"); return toast(`Ranking: ${r.updated} updated, ${r.unchanged} unchanged${r.unknown_variants.length ? ", unknown ids: " + r.unknown_variants.join(", ") : ""}${r.unranked_variants.length ? ", unranked: " + r.unranked_variants.length : ""}${r.wording_differs.length ? ", wording changed: " + r.wording_differs.length : ""}`); }
     const s = e.target.closest("[data-vsave]");
     if (s) {
       const id = s.dataset.vsave; const p = UI.pending.get("variant|" + id); if (!p) return toast("No changes");
@@ -935,6 +1000,137 @@ function renderActivity() {
   $("#backup").onclick = guard(async () => { const b = await api("POST", "/api/backup"); toast(`Backup written: ${b.file} (${b.files} files)`); });
 }
 
+// ======================= APPLICATIONS =======================
+// One place to use each job's assigned résumé in a real application: preview the exact page, download
+// PDF/DOCX of the committed revision (named for the employer), copy plain text for forms, record use.
+function appRows() {
+  const rows = [];
+  for (const j of S.jobs.values()) {
+    const st = jobState(j.id);
+    const doc = st.assigned_doc ? S.docs.get(st.assigned_doc) : null;
+    if (!(st.shortlisted || doc) || st.hidden) continue;
+    const reviewed = doc && [...S.notes.values()].some(n => n.kind === "review" && n.verdict === "approve" && n.target?.type === "revision" && n.target.id === doc.head_revision);
+    const used = [...S.usage.values()].filter(u => u.job === j.id).sort((a, b) => b.recorded_at.localeCompare(a.recorded_at));
+    const stage = !doc ? "no-resume" : used.length ? "used" : reviewed ? "ready" : "review";
+    rows.push({ j, st, doc, reviewed, used, stage, exports: [...S.exports.values()].filter(x => (x.jobs || []).some(y => y.id === j.id)) });
+  }
+  const order = { review: 0, ready: 1, "no-resume": 2, used: 3 };
+  return rows.sort((a, b) => order[a.stage] - order[b.stage] || payTier(b.j) - payTier(a.j) || rankValue(b.j) - rankValue(a.j) || a.j.title.localeCompare(b.j.title));
+}
+function appCard(r) {
+  const { j, st, doc } = r;
+  const det = UI.detail.get(j.id)?.detail;
+  const route = det?.application || "";
+  const routeUrl = (route.match(/https?:\/\/\S+/) || [])[0];
+  const gen = doc?.generation;
+  const stagePill = { review: '<span class="pill review">needs your review</span>', ready: '<span class="pill ok">reviewed ✓</span>', used: '<span class="pill ok">used</span>', "no-resume": '<span class="pill">no résumé yet</span>' }[r.stage];
+  return `<article class="app-card" data-app="${esc(j.id)}">
+    <div><h3>${esc(j.title)}</h3><div class="meta">${esc(j.employer)} · ${esc(j.location)} · <a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">Original ad ↗</a>${routeUrl ? ` · <a href="${esc(routeUrl)}" target="_blank" rel="noopener noreferrer">Apply page ↗</a>` : ""}</div>
+      ${route ? `<div class="meta">How to apply: ${esc(route.replace(/\s+/g, " ").slice(0, 180))}</div>` : ""}</div>
+    <div class="app-pay">${payHtml(j)}<label class="status-pick">Status <select class="compact" data-app-status="${esc(j.id)}">${S.statuses.map(x => `<option${x === st.status ? " selected" : ""}>${x}</option>`).join("")}</select></label></div>
+    <div class="app-resume">${doc ? `<span class="title">${esc(doc.title)}</span><code>${esc(doc.head_revision)}</code>${stagePill}
+        ${gen?.mode === "library-assembly" ? `<span class="pill" title="${esc(gen.note || "")}">assembled from library</span>${gen.proposed_variants_used?.length ? `<span class="pill review" title="${esc(gen.proposed_variants_used.join(", "))}">${gen.proposed_variants_used.length} proposed bullet(s)</span>` : ""}${gen.lint?.filter(x => x.severity === "warn").length ? `<span class="pill warn">${gen.lint.filter(x => x.severity === "warn").length} metric warning(s)</span>` : ""}` : ""}
+        ${doc.working.content_sha256 !== doc.head_sha256 ? '<span class="pill warn" title="Downloads use the last committed revision">uncommitted edits</span>' : ""}
+        <span class="spacer"></span>
+        <div class="app-actions">
+          <button type="button" class="small" data-app-act="preview">Preview page</button>
+          <button type="button" class="small primary" data-app-act="pdf">Download PDF</button>
+          <button type="button" class="small" data-app-act="docx">DOCX</button>
+          <button type="button" class="small" data-app-act="text">Copy as text</button>
+          <button type="button" class="small" data-app-act="edit">Edit</button>
+          ${r.reviewed ? "" : `<button type="button" class="small" data-app-act="approve">Approve</button>`}
+          <button type="button" class="small" data-app-act="used">Mark used</button>
+          ${gen?.mode === "library-assembly" ? `<button type="button" class="small" data-app-act="rebuild" title="Re-assemble from the current library and ranking">Rebuild</button>` : ""}
+        </div>`
+      : `<span class="meta">Resolves to the master by reference.</span><span class="spacer"></span><div class="app-actions"><button type="button" class="small primary" data-app-act="build">Build from library</button><button type="button" class="small" data-app-act="master-pdf">Use master (PDF)</button></div>`}</div>
+    ${r.used.length || r.exports.length ? `<div class="app-history">${r.used.length ? "Used: " + r.used.map(u => `${esc(u.revision)} on ${new Date(u.recorded_at).toLocaleDateString("en-AU")}${u.note ? " (" + esc(u.note) + ")" : ""}`).join("; ") + ". " : ""}${r.exports.length ? "Downloads: " + r.exports.slice(-3).map(x => x.files.map(f => `<a href="/files/exports/${esc(x.id)}/${esc(f.file)}">${esc(f.file)}</a>`).join(" ")).join(" · ") : ""}</div>` : ""}
+  </article>`;
+}
+function renderApplications() {
+  const root = $("#applications"); const st = capture(root);
+  const rows = appRows();
+  const F = UI.appFilter || (UI.appFilter = "all");
+  const count = (k) => rows.filter(r => k === "all" || r.stage === k).length;
+  const shown = rows.filter(r => F === "all" || r.stage === F);
+  for (const r of shown) if (!UI.detail.has(r.j.id) && !detailLoading.has(r.j.id)) loadDetailQuiet(r.j.id);
+  root.innerHTML = `<div class="panel"><div class="row-between"><h2>Applications</h2><span class="meta">Shortlisted jobs and their assigned résumés. Downloads are the exact committed revision, named for the employer; nothing is sent anywhere.</span></div>
+    <div class="app-filters">${[["all", "All"], ["review", "Needs review"], ["ready", "Reviewed"], ["used", "Used"], ["no-resume", "No résumé"]].map(([k, l]) => `<button type="button" data-app-filter="${k}" aria-pressed="${F === k}">${l} (${count(k)})</button>`).join("")}
+      <span class="spacer"></span><button type="button" data-app-build-missing ${count("no-resume") ? "" : "disabled"}>Build missing from library</button></div></div>
+    ${shown.map(appCard).join("") || '<p class="meta">Nothing here yet. Shortlist jobs in the Jobs tab.</p>'}`;
+  restore(root, st);
+}
+async function loadDetailQuiet(id) {
+  if (detailLoading.has(id)) return; detailLoading.add(id);
+  try { UI.detail.set(id, await api("GET", "/api/jobs/" + encodeURIComponent(id))); } catch {}
+  detailLoading.delete(id);
+  clearTimeout(loadDetailQuiet.t); loadDetailQuiet.t = setTimeout(() => { if (UI.tab === "applications") renderApplications(); }, 150);
+}
+async function exportFor(job, ref, format) {
+  toast("Preparing " + format.toUpperCase() + "…");
+  const x = await api("POST", "/api/exports", { ref, formats: [format], jobs: [job] });
+  const f = x.files[0];
+  const a = Object.assign(document.createElement("a"), { href: `/files/exports/${x.id}/${f.file}`, download: f.file });
+  document.body.append(a); a.click(); a.remove();
+  toast(`${f.file} · revision ${x.ref} · SHA-256 ${f.sha256.slice(0, 12)}`);
+  return x;
+}
+function setupApplications() {
+  const root = $("#applications");
+  root.addEventListener("change", guard(async (e) => {
+    const s = e.target.closest("[data-app-status]");
+    if (s) { const id = s.dataset.appStatus; const r = await api("POST", `/api/jobs/${encodeURIComponent(id)}/state`, { changes: { status: s.value }, expectRev: jobState(id).rev ?? 0 }); S.jobState.set(id, r); renderApplications(); }
+  }));
+  root.addEventListener("click", guard(async (e) => {
+    const f = e.target.closest("[data-app-filter]"); if (f) { UI.appFilter = f.dataset.appFilter; return renderApplications(); }
+    if (e.target.closest("[data-app-build-missing]")) {
+      const missing = appRows().filter(r => r.stage === "no-resume");
+      if (!(await ask({ title: `Build ${missing.length} résumé(s) from the library?`, text: "Each starts from the master, uses your ranked library bullets for the job, stays on one page and is assigned to that job. You review each before use.", ok: "Build" }))) return;
+      for (const r of missing) { toast(`Building ${r.j.employer}…`); await api("POST", "/api/tailor", { job: r.j.id }); }
+      return toast(`Built ${missing.length} résumé(s)`);
+    }
+    const b = e.target.closest("[data-app-act]"); if (!b) return;
+    const card = b.closest("[data-app]"); const jobId = card.dataset.app; const j = S.jobs.get(jobId); const st = jobState(jobId);
+    const doc = st.assigned_doc ? S.docs.get(st.assigned_doc) : null;
+    const act = b.dataset.appAct;
+    if (act === "build") { toast("Building from the library…"); const r = await api("POST", "/api/tailor", { job: jobId }); return toast(`Built ${r.revision}: ${r.pages} page, ${r.proposed_used.length} proposed bullet(s)`); }
+    if (act === "master-pdf") { const m = S.docs.get("master"); return exportFor(jobId, m.head_revision, "pdf"); }
+    if (!doc) return;
+    const ref = doc.head_revision;
+    if (act === "pdf" || act === "docx") return exportFor(jobId, ref, act);
+    if (act === "preview") {
+      toast("Rendering…");
+      const r = await api("POST", "/api/render", { ref });
+      return modal(`<div class="preview-modal"><h3>${esc(doc.title)} · ${esc(ref)}</h3><p class="meta">${r.page_count} page${r.page_count > 1 ? "s" : ""} · content ${esc(r.content_sha256.slice(0, 12))}</p>${r.files.pages.map(pg => `<img alt="Page ${pg.page}" src="/files/${esc(r.dir)}/${esc(pg.file)}">`).join("")}</div>`);
+    }
+    if (act === "text") {
+      const { text } = await api("GET", `/api/refs/${encodeURIComponent(ref)}/text`);
+      const fallback = () => { modal(`<h3>Résumé text</h3><p class="meta">Select all and copy.</p><textarea rows="24" style="width:100%" data-key="app-text">${esc(text)}</textarea>`); const ta = $("#modal textarea"); ta?.focus(); ta?.select(); };
+      try {
+        const ok = await Promise.race([navigator.clipboard.writeText(text).then(() => true), new Promise(r => setTimeout(() => r(false), 1500))]);
+        return ok ? toast("Copied the résumé text to the clipboard") : fallback();
+      } catch { return fallback(); }
+    }
+    if (act === "edit") return openDoc(doc.id);
+    if (act === "approve") {
+      const v = await ask({ title: `Approve ${ref} for ${j.employer}?`, text: doc.generation?.proposed_variants_used?.length ? `Uses ${doc.generation.proposed_variants_used.length} proposed bullet(s): ${esc(doc.generation.proposed_variants_used.join(", "))}.` : "", fields: [{ name: "body", label: "Comment (optional)", type: "textarea", rows: 2 }], ok: "Approve" });
+      if (!v) return;
+      await api("POST", "/api/notes", { target: { type: "revision", id: ref }, kind: "review", verdict: "approve", body: v.body || "Approved for application." });
+      return toast("Approved");
+    }
+    if (act === "used") {
+      const v = await ask({ title: `Record that ${ref} was used for ${j.employer}`, text: "Records the exact revision, PDF/DOCX hashes and the job description hash. Nothing is sent anywhere.", fields: [{ name: "note", label: "Note (optional), e.g. applied via SEEK" }, { name: "setStatus", label: "Also set the job's status to “used”", type: "checkbox", value: true }], ok: "Record" });
+      if (!v) return;
+      await api("POST", "/api/usage", { job: jobId, ref, note: v.note, setStatus: v.setStatus });
+      return toast("Recorded");
+    }
+    if (act === "rebuild") {
+      if (!(await ask({ title: "Rebuild from the library?", text: `Creates a new revision of <b>${esc(doc.title)}</b> from the current master, library and ranking. Earlier revisions (including any you edited) are kept and can be restored.`, ok: "Rebuild" }))) return;
+      const r = await api("POST", "/api/tailor", { job: jobId, rebuild: true });
+      return toast(`Rebuilt as ${r.revision}`);
+    }
+  }));
+}
+
 // ======================= tabs & boot =======================
 function switchTab(tab) {
   UI.tab = tab; lsSet("wb.tab", tab);
@@ -946,7 +1142,7 @@ async function boot() {
   $("#actor").value = lsGet("wb.actor", "editor");
   $("#actor").addEventListener("change", () => lsSet("wb.actor", actor()));
   $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) switchTab(b.dataset.tab); });
-  setupJobs(); setupResumes(); setupLibrary(); setupQueue();
+  setupJobs(); setupResumes(); setupLibrary(); setupQueue(); setupApplications();
   window.addEventListener("beforeunload", (e) => { if ([...UI.pending.keys()].some(k => /\|/.test(k))) { e.preventDefault(); e.returnValue = ""; } });
   loadBootstrap(await api("GET", "/api/bootstrap"));
   connect();

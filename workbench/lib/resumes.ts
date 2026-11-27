@@ -358,15 +358,17 @@ export function diffContents(a: Resume, b: Resume) {
     else if (j < m && (i >= n || dp[i][j + 1] >= dp[i + 1][j])) { rows.push({ status: "added", key: B[j].key, b: B[j].text }); j++; }
     else { rows.push({ status: "removed", key: A[i].key, a: A[i].text }); i++; }
   }
-  // pair removed+added with the same key as "changed"
+  // pair a removed line and an added line with the same key (in either order) as one "changed" row
   const out: any[] = [];
-  for (const r of rows) {
-    if (r.status === "added") {
-      const k = out.findIndex(x => x.status === "removed" && x.key === r.key);
-      if (k >= 0) { out[k] = { status: "changed", key: r.key, a: out[k].a, b: r.b }; continue; }
+  const used = new Set<number>();
+  rows.forEach((r, i) => {
+    if (used.has(i)) return;
+    if (r.status === "removed" || r.status === "added") {
+      const k = rows.findIndex((x, j) => j > i && !used.has(j) && x.key === r.key && x.status === (r.status === "removed" ? "added" : "removed"));
+      if (k >= 0) { used.add(k); const rem = r.status === "removed" ? r : rows[k], add = r.status === "added" ? r : rows[k]; out.push({ status: "changed", key: r.key, a: rem.a, b: add.b }); return; }
     }
     out.push(r);
-  }
+  });
   return { rows: out, summary: { changed: out.filter(r => r.status === "changed").length, added: out.filter(r => r.status === "added").length, removed: out.filter(r => r.status === "removed").length } };
 }
 export async function diffRefs(aRef: string, bRef: string) {
@@ -451,8 +453,8 @@ export async function exportRevision(ref: string, { formats = ["pdf", "docx"], j
   const dir = p("exports", id);
   ensureDir(dir);
   let label = r.doc;
-  if (jobs.length) { try { const j0 = await getJob(jobs[0]); label = slug(j0.normalized.employer, 30) + "-" + r.doc.replace(/^draft-/, "").slice(0, 30); } catch {} }
-  const base = `Candidate-Name-${label}-r${r.revision.split("@r")[1]}`;
+  let base = `Candidate-Name-${label}-r${r.revision.split("@r")[1]}`;
+  if (jobs.length) { try { const j0 = await getJob(jobs[0]); const emp = j0.normalized.employer.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40); base = `Candidate-Name-Resume-${emp}`; } catch {} }
   const files = [];
   for (const f of formats) {
     if (!["pdf", "docx"].includes(f)) throw new WorkbenchError("bad_request", "formats: pdf, docx");

@@ -5,14 +5,16 @@ import fs from "node:fs";
 import * as core from "./lib/core.ts";
 import * as res from "./lib/resumes.ts";
 import * as imp from "./lib/importers.ts";
+import * as tailor from "./lib/tailor.ts";
 import { dataRoot, WorkbenchError } from "./lib/store.ts";
 
 const HELP = `node workbench/cli.ts <group> <command> [args] [--flags]
 Global: --actor NAME (attribution; default $WORKBENCH_ACTOR or "editor"), --input FILE|- (JSON body), --json '<json>'
 Data root: $WORKBENCH_DATA (default <repo>/data)
 
-import all | reports | library | master | saved-resumes | lists <file> [--mode merge|replace] [--force]
+import all | reports | library | ranking [file.md] | master | saved-resumes | lists <file> [--mode merge|replace] [--force]
        jobs <file.json> [--board B] [--round R]   (array or {board, jobs:[...]}) | report-dir <dir> [--round R]
+tailor build --job ID [--rebuild] | tailor shortlist [--rebuild]   assemble job résumés from the library (explicit; assigns only unassigned jobs)
 backup [--out DIR]                              zip of data/ without the render cache
 jobs list [--status S] [--shortlisted] [--hidden] [--q TEXT] [--limit N] | get <id> | add --input job.json
      state <id> [--shortlisted true|false] [--stretch true|false] [--hidden true|false] [--status S] [--expect-rev N]
@@ -67,6 +69,7 @@ async function main() {
       if (cmd === "all") return imp.importAll({ actor });
       if (cmd === "reports") return imp.importReports({ actor });
       if (cmd === "library") return imp.importBulletLibrary({ actor });
+      if (cmd === "ranking") return imp.importBulletRanking({ actor, ...(a1 ? { file: a1 } : {}) });
       if (cmd === "master") return imp.seedMaster({ actor });
       if (cmd === "saved-resumes") return imp.importSavedResumes({ actor });
       if (cmd === "jobs") return core.importJobsBatch(JSON.parse(fs.readFileSync(need(a1, "file"), "utf8")), { actor, board: flags.board, round: flags.round });
@@ -138,6 +141,7 @@ async function main() {
       if (cmd === "diff") return res.diffRefs(need(a1, "ref A"), need(a2, "ref B"));
       if (cmd === "lint") return res.lintContent((await res.resolveRef(need(a1, "ref"))).content);
       if (cmd === "render") return res.renderRef(need(a1, "ref"));
+      if (cmd === "text") return { text: tailor.plainText((await res.resolveRef(need(a1, "ref"))).content) };
       if (cmd === "export") return res.exportRevision(need(a1, "doc@rN"), { formats: String(flags.formats || "pdf,docx").split(","), jobs: flags.jobs ? String(flags.jobs).split(",") : [], actor, outDir: flags.out });
       if (cmd === "mark-used") return res.markUsed({ job: need(flags.job, "--job"), ref: need(flags.ref, "--ref"), exportId: flags.export, note: flags.note, actor, setStatus: bool(flags.setStatus) });
       if (cmd === "exports") return res.listExports();
@@ -152,6 +156,20 @@ async function main() {
       break;
     }
     case "backup": return core.backupData({ out: flags.out });
+    case "tailor": {
+      if (cmd === "build") return tailor.buildForJob(need(flags.job, "--job"), { actor, rebuild: bool(flags.rebuild), assign: flags.assign || "if-unassigned" });
+      if (cmd === "shortlist") {
+        const out = [];
+        for (const id of await core.listJobIds()) {
+          const st = await core.getJobState(id);
+          if (!st.shortlisted || st.hidden) continue;
+          try { out.push(await tailor.buildForJob(id, { actor, rebuild: bool(flags.rebuild), assign: flags.assign || "if-unassigned" })); }
+          catch (e) { out.push({ job: id, error: e.message }); }
+        }
+        return { count: out.length, built: out.filter(x => !x.skipped && !x.error).length, skipped: out.filter(x => x.skipped).length, errors: out.filter(x => x.error).length, not_one_page: out.filter(x => x.one_page === false).map(x => x.job), results: out };
+      }
+      break;
+    }
     case "settings":
       if (cmd === "get") return core.getSettings();
       if (cmd === "set") return core.setSettings({ contract_discount_percent: Number(need(flags.discount, "--discount")) }, { actor, expectRev });

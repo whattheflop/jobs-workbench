@@ -4,7 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import {
-  p, REPO_ROOT, readJson, writeJson, createExclusive, jsonText, withLock, ensureDir, exists,
+  p, REPO_ROOT, readJson, writeJson, createExclusive, jsonText, withLock, ensureDir, exists, updateJson,
   WorkbenchError, nowIso, sha256, hashJson, slug, actorOf,
 } from "./store.ts";
 import { paths, importLists } from "./core.ts";
@@ -41,56 +41,119 @@ function unpackDashboard(html: string, id: string) {
   return JSON.parse(zlib.gunzipSync(Buffer.from(m[1].trim(), "base64")).toString("utf8"));
 }
 
-/** Import all six board datasets (575 source postings) with the dashboard's own normalisation, pay research and tags. */
+/** Search metadata for an open-web round: window, counts, coverage, query ledger, checkpoints and the leads that were not imported. */
+async function writeWebSearchSources(dir: string, date: string, data: any, resultsSha: string) {
+  const fileInfo = async (name: string) => {
+    const f = path.join(dir, name);
+    if (!exists(f)) return null;
+    const buf = await fsp.readFile(f);
+    let entries: number | null = null;
+    try { const j = JSON.parse(buf.toString("utf8")); entries = Array.isArray(j) ? j.length : Object.keys(j).length; } catch {}
+    return { file: `reports/${date}/${name}`, sha256: sha256(buf), bytes: buf.length, entries };
+  };
+  let rawAds = 0; try { rawAds = (await fsp.readdir(path.join(dir, "web-search-raw-ads"))).length; } catch {}
+  const groups = ["australia_confirmed", "eligibility_to_confirm", "unavailable_from_brisbane", "undated_open_leads", "other_active_ads"];
+  await writeJson(p("sources", `web-search-${date}.meta.json`), {
+    round: "Worldwide web search", report_date: date, updated: data.updated, window: data.window, counts: data.counts, coverage: data.coverage,
+    prior_report_inputs: data.prior_report_inputs, source_notes: data.source_notes,
+    imported_as_jobs: Object.fromEntries(groups.map(g => [g, (data[g] || []).length])),
+    files: { results: { file: `reports/${date}/web-search-results.json`, sha256: resultsSha }, query_ledger: await fileInfo("web-search-query-ledger.json"),
+      detail_checkpoint: await fileInfo("web-search-detail-checkpoint.json"), discovery_checkpoint: await fileInfo("web-search-discovery-checkpoint.json"),
+      raw_ads: { dir: `reports/${date}/web-search-raw-ads`, files: rawAds } },
+  });
+  const ledgerFile = path.join(dir, "web-search-query-ledger.json");
+  if (exists(ledgerFile)) await writeJson(p("sources", `web-search-${date}.query-ledger.json`), { source_file: `reports/${date}/web-search-query-ledger.json`, queries: JSON.parse(await fsp.readFile(ledgerFile, "utf8")) });
+  // Leads that were found but not verified/included: kept for review, never shown as postings.
+  const leads = (data.pending_or_excluded || []).map((r: any) => ({ stable_id: r.stable_id, title: r.title, employer: r.employer, url: r.listing_url || r.discovery_url,
+    status: r.status, geography: r.geography, date_posted: r.date_posted, salary_wording: r.salary_wording, raw_ad_file: r.raw_ad_file ? `reports/${date}/${r.raw_ad_file}` : null }));
+  await writeJson(p("sources", `web-search-${date}.leads-not-imported.json`), { source_file: `reports/${date}/web-search-results.json`, note: "pending_or_excluded entries: unverified, out of window, closed, duplicates or errors. Not imported as postings.", count: leads.length, leads });
+}
+
+/** Raw open-web records from reports/<date>/web-search-results.json, keyed by the dashboard id ("web-" + stable_id). */
+async function webRecords(reportsRoot: string) {
+  const out = new Map<string, any>();
+  let dirs: string[] = [];
+  try { dirs = (await fsp.readdir(reportsRoot)).sort(); } catch {}
+  for (const d of dirs) {
+    const file = path.join(reportsRoot, d, "web-search-results.json");
+    if (!exists(file)) continue;
+    const text = await fsp.readFile(file);
+    const data = JSON.parse(text.toString("utf8"));
+    await writeWebSearchSources(path.join(reportsRoot, d), d, data, sha256(text));
+    for (const [group, list] of Object.entries(data)) {
+      if (!Array.isArray(list) || group === "pending_or_excluded" || group === "prior_report_inputs" || group === "source_notes") continue;
+      for (const r of list as any[]) if (r && r.stable_id) out.set("web-" + r.stable_id, { file: `reports/${d}/web-search-results.json`, sha256: sha256(text), group, record: r });
+    }
+  }
+  return out;
+}
+
+/**
+ * Import every posting in the dashboard (job-search.html) with the dashboard's own normalisation:
+ * the six board datasets (575 postings) plus any later rounds the dashboard embeds (e.g. the open-web search),
+ * with raw source records, pay research and role tags attached. Nothing is dropped or merged.
+ */
 export async function importReports({ dir = REPORT_DIR, actor }: any = {}) {
   const html = await fsp.readFile(path.join(dir, "job-search.html"), "utf8");
   const index = unpackDashboard(html, "jobs-index");
   const detail = unpackDashboard(html, "jobs-detail-data");
-  const byId = new Map(index.map((j: any, i: number) => [j.id, { norm: j, det: detail[i], i }]));
   const tags = JSON.parse(await fsp.readFile(path.join(dir, "next-search-role-tags.json"), "utf8"));
   const tagById = new Map(tags.jobs.map((t: any) => [t.id, t]));
   const files: any = {};
-  const counts = { created: 0, updated: 0, unchanged: 0, total: 0, with_pay_research: 0, with_role_tags: 0 };
-  const seen = new Set();
+  const raws = new Map<string, any>();
   for (const spec of REPORT_FILES) {
     const text = await fsp.readFile(path.join(dir, spec.file));
     const data = JSON.parse(text.toString("utf8"));
-    const payFiles = spec.pay ? [spec.pay] : [];
     const pay = new Map();
-    for (const pf of payFiles) for (const r of JSON.parse(await fsp.readFile(path.join(dir, pf), "utf8")).jobs) pay.set(String(r.listing_id), { file: pf, record: r });
+    for (const pf of spec.pay ? [spec.pay] : []) for (const r of JSON.parse(await fsp.readFile(path.join(dir, pf), "utf8")).jobs) pay.set(String(r.listing_id), { file: pf, record: r });
     const { jobs, ...meta } = data;
     files[spec.file] = { sha256: sha256(text), jobs: jobs.length };
     await writeJson(p("sources", spec.file.replace(/\.json$/, ".meta.json")), { source_file: `reports/2026-11-26/${spec.file}`, sha256: sha256(text), round: spec.round, ...meta });
     for (const [i, raw] of jobs.entries()) {
       const id = `${spec.prefix}-${raw.listing_id}`;
-      if (seen.has(id)) throw new WorkbenchError("import", "Duplicate source id " + id + " (no silent dedup)");
-      seen.add(id);
-      const d: any = byId.get(id);
-      if (!d) throw new WorkbenchError("import", `Job ${id} in ${spec.file} is missing from the dashboard index`);
-      const { id: _i, ...normalized } = d.norm;
-      const { description, ...det } = d.det;
+      if (raws.has(id)) throw new WorkbenchError("import", "Duplicate source id " + id + " (no silent dedup)");
       const pr = pay.get(String(raw.listing_id)) || null;
-      const tag = tagById.get(id) || null;
-      const desc = description ?? raw.description ?? "";
-      const rec = {
-        schema: 1, id, board: normalized.board, listing_id: String(raw.listing_id),
-        source: { kind: "report", report_date: "2026-11-26", file: `reports/2026-11-26/${spec.file}`, index: i, round: spec.round, file_sha256: files[spec.file].sha256, dashboard_index: d.i },
-        normalized, normalized_by: "reports/2026-11-26/job-search.html (embedded jobs-index)", detail: det,
-        description: desc, description_sha256: sha256(desc), raw,
-        pay_research: pr ? { file: `reports/2026-11-26/${pr.file}`, record: pr.record } : null,
-        role_tags: tag ? { file: "reports/2026-11-26/next-search-role-tags.json", record: tag } : null,
-      };
-      (rec as any).source_sha256 = hashJson({ importer: 2, raw, normalized, det, desc, pr: rec.pay_research, tag: rec.role_tags, order: d.i });
-      const r = await writeIfChanged(paths.job(id), rec);
-      counts[r]++; counts.total++;
-      if (pr) counts.with_pay_research++;
-      if (tag) counts.with_role_tags++;
+      raws.set(id, { file: `reports/2026-11-26/${spec.file}`, file_sha256: files[spec.file].sha256, index: i, round: spec.round, raw, pay_research: pr ? { file: `reports/2026-11-26/${pr.file}`, record: pr.record } : null });
     }
   }
-  const missing = index.filter((j: any) => !seen.has(j.id)).map((j: any) => j.id);
+  const web = await webRecords(path.dirname(dir));
+  for (const [id, w] of web) if (!raws.has(id)) raws.set(id, { file: w.file, file_sha256: w.sha256, group: w.group, round: "Worldwide web search", raw: w.record, pay_research: null });
+  const counts = { created: 0, updated: 0, unchanged: 0, total: 0, board_files: 0, open_web: 0, without_raw: 0, with_pay_research: 0, with_role_tags: 0 };
+  const seen = new Set();
+  for (const [i, norm] of index.entries()) {
+    const { id, ...normalized } = norm;
+    if (seen.has(id)) throw new WorkbenchError("import", "Duplicate dashboard id " + id);
+    seen.add(id);
+    const src = raws.get(id) || null;
+    const { description, ...det } = detail[i];
+    // Repair text the dashboard generator split into one character per line (e.g. "U\nn\ns…"); keep the original for transparency.
+    const detail_repairs: any[] = [];
+    for (const [k, v] of Object.entries(det)) {
+      if (typeof v === "string" && /^(?:[^\n]\n){2,}[^\n]$/.test(v)) { det[k] = v.split("\n").join(""); detail_repairs.push({ field: k, original: v, reason: "one character per line in the dashboard data" }); }
+    }
+    const tag = tagById.get(id) || null;
+    const desc = description ?? src?.raw?.description ?? "";
+    const rec: any = {
+      schema: 1, id, board: normalized.board, listing_id: src?.raw?.listing_id != null ? String(src.raw.listing_id) : src?.raw?.source_listing_id || null,
+      source: { kind: "report", report_date: normalized.round === "Worldwide web search" ? "2026-11-27" : "2026-11-26", file: src?.file || "reports/2026-11-26/job-search.html",
+        index: src?.index ?? null, group: src?.group || null, raw_ad_file: src?.raw?.raw_ad_file && src.file.endsWith("web-search-results.json") ? src.file.replace(/web-search-results\.json$/, src.raw.raw_ad_file) : null, round: normalized.round, file_sha256: src?.file_sha256 || null, dashboard_index: i, raw_missing: !src },
+      normalized, normalized_by: "reports/2026-11-26/job-search.html (embedded jobs-index)", detail: det, ...(detail_repairs.length ? { detail_repairs } : {}),
+      description: desc, description_sha256: sha256(desc), raw: src?.raw ?? null,
+      pay_research: src?.pay_research || null,
+      role_tags: tag ? { file: "reports/2026-11-26/next-search-role-tags.json", record: tag } : null,
+    };
+    rec.source_sha256 = hashJson({ importer: 5, raw: rec.raw, normalized, det, desc, pr: rec.pay_research, tag: rec.role_tags, order: i, file: rec.source.file });
+    const r = await writeIfChanged(paths.job(id), rec);
+    counts[r]++; counts.total++;
+    if (src && src.file.endsWith("web-search-results.json")) counts.open_web++; else if (src) counts.board_files++; else counts.without_raw++;
+    if (rec.pay_research) counts.with_pay_research++;
+    if (tag) counts.with_role_tags++;
+  }
+  const unused = [...raws.keys()].filter(id => !seen.has(id) && !web.has(id));
   const { jobs: _j, ...tagMeta } = tags;
   await writeJson(p("sources", "next-search-role-tags.meta.json"), { source_file: "reports/2026-11-26/next-search-role-tags.json", ...tagMeta });
-  const ledger = { kind: "reports", report_dir: "reports/2026-11-26", dashboard_sha256: sha256(html), files, counts, dashboard_jobs: index.length, missing_from_sources: missing, imported_at: nowIso(), by: actorOf(actor) };
+  const ledger = { kind: "reports", report_dir: "reports/2026-11-26", dashboard_sha256: sha256(html), dashboard_jobs: index.length, files, open_web_records: web.size, counts,
+    board_postings_not_in_dashboard: unused, missing_from_sources: index.filter((j: any) => !raws.has(j.id)).map((j: any) => j.id), imported_at: nowIso(), by: actorOf(actor) };
   await writeJson(paths.importLedger("reports-2026-11-26"), ledger);
   return ledger;
 }
@@ -277,10 +340,61 @@ export function findAttachmentLists() {
   try { return fs.readdirSync(dir).filter(f => process.env.WORKBENCH_LIST_MATCH && f.includes(process.env.WORKBENCH_LIST_MATCH)).map(f => path.join(dir, f)); } catch { return []; }
 }
 
+export const RANKING_FILE = path.join(REPO_ROOT, "resume-context", "BULLET-RANKING.md");
+export const ROLE_LANES: Record<string, string> = { "applied ai": "applied-ai", "backend/api": "backend-api", "backend": "backend-api", "platform": "platform", "product": "product", "tech lead": "tech-lead", "developer tools": "developer-tools" };
+const bandFor = (rank: number) => (rank <= 15 ? "lead" : rank <= 40 ? "supporting" : "selective");
+
+/**
+ * Import the bullet ranking (resume-context/BULLET-RANKING.md, maintained by the résumé research thread)
+ * into each variant's `ranking` field. Idempotent; reports unknown ids, unranked variants and wording drift.
+ */
+export async function importBulletRanking({ file = RANKING_FILE, actor }: any = {}) {
+  const text = await fsp.readFile(file, "utf8");
+  const fileSha = sha256(text);
+  const rows: any[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\|\s*(\d+)\s*\|\s*([^|]*?)·\s*`([^`]+)`\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*$/);
+    if (!m) continue;
+    const role_tags = m[5].split(/\s*,\s*/).filter(Boolean);
+    rows.push({ rank: Number(m[1]), experience_label: m[2].trim(), id: m[3].trim(), wording: m[4].trim(), role_tags,
+      role_lanes: [...new Set(role_tags.map(t => ROLE_LANES[t.toLowerCase()]).filter(Boolean))], assessment: m[6].trim() });
+  }
+  if (!rows.length) throw new WorkbenchError("import", "No ranking rows found in " + file);
+  const dupes = rows.map(r => r.id).filter((id, i, a) => a.indexOf(id) !== i);
+  if (dupes.length) throw new WorkbenchError("import", "Variant ranked twice: " + dupes.join(", "));
+  const out = { file: path.relative(REPO_ROOT, file).split(path.sep).join("/"), sha256: fileSha, rows: rows.length, updated: 0, unchanged: 0,
+    unknown_variants: [] as string[], wording_differs: [] as string[], unranked_variants: [] as string[] };
+  const ranked = new Set();
+  for (const r of rows) {
+    const vf = p("library", "variants", r.id + ".json");
+    if (!exists(vf)) { out.unknown_variants.push(r.id); continue; }
+    ranked.add(r.id);
+    const res = await updateJson(vf, (v) => {
+      const ranking = { rank: r.rank, band: bandFor(r.rank), of: rows.length, role_tags: r.role_tags, role_lanes: r.role_lanes, assessment: r.assessment,
+        ranked_wording_matches: r.wording === v.text, ranked_wording: r.wording === v.text ? undefined : r.wording, source: out.file };
+      if (hashJson(ranking) === hashJson(v.ranking ? { ...v.ranking, source_sha256: undefined, imported_at: undefined } : null)) return undefined;
+      v.history = [...(v.history || []), ...(v.ranking ? [{ at: nowIso(), by: actorOf(actor), previous_ranking: { rank: v.ranking.rank, band: v.ranking.band } }] : [])];
+      v.ranking = { ...ranking, source_sha256: fileSha, imported_at: nowIso() };
+      return v;
+    }, { actor: actorOf(actor) });
+    if (res.changed) out.updated++; else out.unchanged++;
+    if (r.wording !== res.record.text) out.wording_differs.push(r.id);
+  }
+  for (const f of (await fsp.readdir(p("library", "variants"))).filter(f => f.endsWith(".json"))) {
+    const id = f.slice(0, -5); if (ranked.has(id)) continue;
+    const v = await readJson(p("library", "variants", f), null).catch(() => null);
+    if (v?.ranking) await updateJson(p("library", "variants", f), (x) => { x.history = [...(x.history || []), { at: nowIso(), by: actorOf(actor), previous_ranking: { rank: x.ranking.rank, band: x.ranking.band }, note: "no longer in the ranking" }]; delete x.ranking; return x; }, { actor: actorOf(actor) });
+    if (v?.status !== "retired") out.unranked_variants.push(id);
+  }
+  await writeJson(paths.importLedger("bullet-ranking"), { ...out, imported_at: nowIso(), by: actorOf(actor) });
+  return out;
+}
+
 export async function importAll({ actor, lists = true }: any = {}) {
   const out: any = {};
   out.reports = await importReports({ actor });
   out.library = await importBulletLibrary({ actor });
+  if (exists(RANKING_FILE)) out.ranking = await importBulletRanking({ actor });
   out.master = await seedMaster({ actor });
   out.saved_resumes = await importSavedResumes({ actor });
   if (lists) out.lists = await Promise.all(findAttachmentLists().map(f => importListsFile(f, { actor, mode: "merge" })));

@@ -11,9 +11,12 @@ import { normalizeNewJob, boardName, BOARD_PREFIX } from "./normalize.ts";
 
 export const STATUSES = ["new", "reviewing", "interested", "drafting", "ready", "used", "on-hold", "rejected"];
 
+/** Job ids may contain ':' (open-web ids such as web-jobs.ashbyhq.com:…); file names encode it reversibly. */
+export const fileId = (id) => String(id).replace(/%/g, "%25").replace(/:/g, "%3A");
+export const idFromFile = (name) => String(name).replace(/\.json$/, "").replace(/%3A/gi, ":").replace(/%25/g, "%");
 export const paths = {
-  job: (id) => p("jobs", id + ".json"),
-  jobState: (id) => p("job-state", id + ".json"),
+  job: (id) => p("jobs", fileId(id) + ".json"),
+  jobState: (id) => p("job-state", fileId(id) + ".json"),
   note: (id) => p("notes", id + ".json"),
   action: (id) => p("actions", id + ".json"),
   settings: () => p("settings.json"),
@@ -25,7 +28,7 @@ export const paths = {
 };
 
 const safeId = (id) => {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._@-]{0,120}$/.test(String(id || ""))) throw new WorkbenchError("bad_request", "Invalid id: " + id);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,160}$/.test(String(id || ""))) throw new WorkbenchError("bad_request", "Invalid id: " + id);
   return String(id);
 };
 const timeId = (prefix) => `${prefix}-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomId(3)}`;
@@ -36,7 +39,7 @@ export function jobSummary(job) {
   return { id: job.id, ...job.normalized, order: job.source?.dashboard_index ?? 100000 + Date.parse(job.imported_at || 0) / 1e9, has_pay_research: Boolean(job.pay_research), source_file: job.source?.file, description_sha256: job.description_sha256 };
 }
 export async function getJob(id) { return readJson(paths.job(safeId(id))); }
-export async function listJobIds() { return (await listJson(p("jobs"))).map(f => f.slice(0, -5)); }
+export async function listJobIds() { return (await listJson(p("jobs"))).map(idFromFile); }
 
 export function jobContentHash(job) {
   const { imported_at, updated_at, updated_by, rev, history, ...rest } = job;
@@ -131,7 +134,7 @@ export async function importLists(payload, { actor, mode = "merge", source = "up
   for (const id of hidden) if (known.has(id)) targets.set(id, { ...(targets.get(id) || {}), hidden: true });
   if (mode === "replace") {
     for (const f of await listJson(p("job-state"))) {
-      const id = f.slice(0, -5);
+      const id = idFromFile(f);
       const st = await getJobState(id);
       const t = targets.get(id) || {};
       if (st.shortlisted && !t.shortlisted) targets.set(id, { ...t, shortlisted: false });
@@ -160,15 +163,19 @@ export async function exportLists() {
     if (!st) continue;
     let job; try { job = jobSummary(await getJob(st.id)); } catch { continue; }
     const discount = job.types?.includes("Contract") ? settings.contract_discount_percent : 0;
+    const pay = effectivePay(job);
     const row = { id: job.id, title: job.title, employer: job.employer, url: job.url, board: job.board, location: job.location, employment: job.types,
-      levels: job.levels, work_arrangement: job.work, remote_policy: job.remotePolicy || null, role_focus: job.role || null, search_round: job.round,
-      tags: job.tags, pay_evidence: job.payEvidence || null, advertised_pay: job.pay?.raw || null,
-      adjusted_annual_pay_aud: job.pay?.state === "Ranked" ? Math.round(job.pay.annual * (1 - discount / 100)) : null, stretch: Boolean(st.stretch), hidden: st.hidden, status: st.status };
+      levels: job.levels, work_arrangement: job.work, remote_policy: job.remotePolicy || null, role_focus: job.role || null,
+      web_eligibility: job.geo || null, posting_date_status: job.dateStatus || null, search_round: job.round,
+      tags: job.tags, pay_evidence: job.payEvidence || null,
+      advertised_pay: job.pay?.raw || (pay.researched && !pay.estimated ? [job.researchPay.currency, pay.low + "–" + pay.high, "per", job.researchPay.period].join(" ") : null),
+      researched_pay: job.researchPay || null,
+      adjusted_annual_pay_aud: pay.state === "Ranked" ? Math.round(pay.annual * (1 - discount / 100)) : null, stretch: Boolean(st.stretch), hidden: st.hidden, status: st.status };
     if (st.shortlisted) shortlist.push(row);
     if (st.stretch) stretch.push(row);
     if (st.hidden) hidden.push(row);
   }
-  return { report_date: "2026-11-26", exported_at: nowIso(), contract_discount_percent: settings.contract_discount_percent, shortlist, stretch, hidden };
+  return { report_date: "2026-11-27", exported_at: nowIso(), contract_discount_percent: settings.contract_discount_percent, shortlist, stretch, hidden };
 }
 
 // ---------------- settings ----------------
@@ -401,4 +408,20 @@ export async function backupData({ out }: any = {}) {
   const buf = writeZip(entries);
   await fsp.writeFile(file, buf);
   return { file, files: entries.length, bytes: buf.length, sha256: sha256(buf), excluded: ["renders/ (rebuildable)", ".cache/"] };
+}
+
+/** Same rule as the dashboard: researched pay replaces missing pay, or exact listing pay found by research. */
+export function effectivePay(job) {
+  const figure = job.researchPay;
+  if (figure && (job.payEvidence === "Exact listing pay found" || job.pay?.state === "Missing")) {
+    const periods = { year: ["Annual", 1], day: ["Daily", 220], hour: ["Hourly", 1976] };
+    const unit = periods[figure.period];
+    const { low, high } = figure;
+    if (unit && Number.isFinite(low) && Number.isFinite(high) && high >= low && low > 0) {
+      const mid = (low + high) / 2;
+      return { state: figure.currency === "AUD" ? "Ranked" : "Check pay", basis: unit[0], low, high, mid, annual: mid * unit[1], annual_low: low * unit[1],
+        researched: true, estimated: job.payEvidence !== "Exact listing pay found", note: job.pay?.note };
+    }
+  }
+  return job.pay || { state: "Missing" };
 }

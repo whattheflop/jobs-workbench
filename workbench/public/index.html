@@ -12,6 +12,7 @@
   <strong class="brand">Jobs workbench</strong>
   <nav class="tabs" id="tabs" aria-label="Sections">
     <button data-tab="jobs" aria-pressed="true">Jobs</button>
+    <button data-tab="applications" aria-pressed="false">Applications</button>
     <button data-tab="resumes" aria-pressed="false">Résumés</button>
     <button data-tab="library" aria-pressed="false">Bullet library</button>
     <button data-tab="queue" aria-pressed="false">Agent queue</button>
@@ -32,15 +33,17 @@
       <label>Contract discount (%)<input id="job-contract-reduction" type="number" value="30" min="0" max="100" step="1"></label>
     </div>
     <div class="job-filter-grid">
-      <label>Location<select id="job-region"><option value="">All locations</option><option>Sydney</option><option>Brisbane</option><option>Melbourne</option><option>Australia-wide</option><option>Other / unspecified</option></select></label>
+      <label>Location<select id="job-region"><option value="">All locations</option><option>Sydney</option><option>Brisbane</option><option>Melbourne</option><option>Australia-wide</option><option>International search</option><option>Other / unspecified</option></select></label>
       <label>Employment<select id="job-type"><option value="">All types</option><option>Contract</option><option>Full-time</option><option>Permanent</option><option>Part-time</option><option>Casual</option><option>Unspecified</option></select></label>
       <label>Work arrangement<select id="job-work"><option value="">All arrangements</option><option value="remote">Remote or remote option</option><option>Remote-first</option><option>Fully remote</option><option>Hybrid</option><option>On-site</option><option>Unclear</option></select></label>
       <div class="level-filter">Level<details id="job-level"><summary id="job-level-summary">All levels</summary><div id="job-level-options" class="level-options"></div></details></div>
       <label>Role focus<select id="job-role"><option value="">All roles</option><option value="exclude-fde">Exclude FDE</option><option value="exclude-related">Exclude FDE and related</option><option value="fde-all">FDE and related</option><option value="FDE">Forward deployed engineer</option><option value="FDE-related">FDE-related</option></select></label>
       <label>Pay<select id="job-basis"><option value="">All postings</option><option value="Ranked">Rankable pay only</option><option>Annual</option><option>Daily</option><option>Hourly</option><option>Missing</option><option>Check pay</option></select></label>
-      <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option></select></label>
+      <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option><option>Open web</option></select></label>
       <label>Sort<select id="job-sort"><option value="annual">Annualised pay ↓</option><option value="floor">Lower end of pay ↓</option><option value="title">Job title A–Z</option></select></label>
       <label>Search round<select id="job-round"><option value="">All rounds</option></select></label>
+      <label>Web eligibility<select id="job-web-geo"><option value="">All postings</option><option>Australia or global</option><option>Worth asking</option><option>Brisbane excluded</option><option>Unclassified</option></select></label>
+      <label>Web posting date<select id="job-web-date"><option value="">All postings</option><option>Verified in window</option><option>Date unverified</option></select></label>
       <label>AI work<select id="job-training"><option value="">All work</option><option value="skip">Exclude training and specialist ML</option><option value="strict">Also exclude mixed ML roles</option><option value="vendor">AI-training companies</option></select></label>
       <label>Pay evidence<select id="job-evidence"><option value="">All evidence</option><option value="employer">Exact or company evidence</option><option>Exact listing pay found</option><option>Market benchmark only</option></select></label>
       <label>Status<select id="job-status"><option value="">All statuses</option></select></label>
@@ -48,7 +51,7 @@
   </form>
 
   <figure class="panel">
-    <div class="row-between"><h2>Highest pay in these results</h2><span class="meta" id="job-chart-units">AUD per year equivalent</span></div>
+    <div class="row-between"><h2>Top pay comparisons</h2><span class="meta" id="job-chart-units">AUD per year equivalent</span></div>
     <div class="job-pay-chart" id="job-chart"></div>
     <details class="meta"><summary>How pay is ranked</summary>
       <p id="job-pay-method">Contract pay uses a configurable planning discount (default 30%) for costs such as super, leave and overhead. The discount changes the comparison figure and ranking; the advertised rate is shown on each listing. Ranges rank by midpoint. Daily rates use 220 billable days and hourly rates 38 × 52 hours. Unclear, conflicting and missing amounts appear after ranked jobs. Pay research is shown separately and never replaces advertised pay. Each row is a source posting; reposts on several boards keep their own IDs.</p>
@@ -103,6 +106,7 @@
 <section id="view-library" class="view" hidden><div id="library" class="stack"></div></section>
 
 <!-- ================= QUEUE ================= -->
+<section id="view-applications" class="view" hidden><div id="applications" class="stack"></div></section>
 <section id="view-queue" class="view" hidden><div id="queue" class="stack"></div></section>
 
 <!-- ================= ACTIVITY ================= -->
