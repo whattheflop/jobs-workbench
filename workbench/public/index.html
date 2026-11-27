@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jobs Workbench</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="top">
+  <strong class="brand">Jobs workbench</strong>
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <button data-tab="jobs" aria-pressed="true">Jobs</button>
+    <button data-tab="resumes" aria-pressed="false">Résumés</button>
+    <button data-tab="library" aria-pressed="false">Bullet library</button>
+    <button data-tab="queue" aria-pressed="false">Agent queue</button>
+    <button data-tab="activity" aria-pressed="false">Activity</button>
+  </nav>
+  <label class="actor">Acting as <input id="actor" size="10" autocomplete="off"></label>
+  <span id="conn" class="conn" role="status">connecting…</span>
+</header>
+<div id="problems-banner" class="banner warn" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<main>
+<!-- ================= JOBS ================= -->
+<section id="view-jobs" class="view">
+  <form class="panel job-controls" id="job-form" aria-label="Filter jobs">
+    <div class="job-filter-top">
+      <label>Search<input id="job-query" type="search" placeholder="Job title, employer, location or tag"></label>
+      <label>Contract discount (%)<input id="job-contract-reduction" type="number" value="30" min="0" max="100" step="1"></label>
+    </div>
+    <div class="job-filter-grid">
+      <label>Location<select id="job-region"><option value="">All locations</option><option>Sydney</option><option>Brisbane</option><option>Melbourne</option><option>Australia-wide</option><option>Other / unspecified</option></select></label>
+      <label>Employment<select id="job-type"><option value="">All types</option><option>Contract</option><option>Full-time</option><option>Permanent</option><option>Part-time</option><option>Casual</option><option>Unspecified</option></select></label>
+      <label>Work arrangement<select id="job-work"><option value="">All arrangements</option><option value="remote">Remote or remote option</option><option>Remote-first</option><option>Fully remote</option><option>Hybrid</option><option>On-site</option><option>Unclear</option></select></label>
+      <div class="level-filter">Level<details id="job-level"><summary id="job-level-summary">All levels</summary><div id="job-level-options" class="level-options"></div></details></div>
+      <label>Role focus<select id="job-role"><option value="">All roles</option><option value="exclude-fde">Exclude FDE</option><option value="exclude-related">Exclude FDE and related</option><option value="fde-all">FDE and related</option><option value="FDE">Forward deployed engineer</option><option value="FDE-related">FDE-related</option></select></label>
+      <label>Pay<select id="job-basis"><option value="">All postings</option><option value="Ranked">Rankable pay only</option><option>Annual</option><option>Daily</option><option>Hourly</option><option>Missing</option><option>Check pay</option></select></label>
+      <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option></select></label>
+      <label>Sort<select id="job-sort"><option value="annual">Annualised pay ↓</option><option value="floor">Lower end of pay ↓</option><option value="title">Job title A–Z</option></select></label>
+      <label>Search round<select id="job-round"><option value="">All rounds</option></select></label>
+      <label>AI work<select id="job-training"><option value="">All work</option><option value="skip">Exclude training and specialist ML</option><option value="strict">Also exclude mixed ML roles</option><option value="vendor">AI-training companies</option></select></label>
+      <label>Pay evidence<select id="job-evidence"><option value="">All evidence</option><option value="employer">Exact or company evidence</option><option>Exact listing pay found</option><option>Market benchmark only</option></select></label>
+      <label>Status<select id="job-status"><option value="">All statuses</option></select></label>
+    </div>
+  </form>
+
+  <figure class="panel">
+    <div class="row-between"><h2>Highest pay in these results</h2><span class="meta" id="job-chart-units">AUD per year equivalent</span></div>
+    <div class="job-pay-chart" id="job-chart"></div>
+    <details class="meta"><summary>How pay is ranked</summary>
+      <p id="job-pay-method">Contract pay uses a configurable planning discount (default 30%) for costs such as super, leave and overhead. The discount changes the comparison figure and ranking; the advertised rate is shown on each listing. Ranges rank by midpoint. Daily rates use 220 billable days and hourly rates 38 × 52 hours. Unclear, conflicting and missing amounts appear after ranked jobs. Pay research is shown separately and never replaces advertised pay. Each row is a source posting; reposts on several boards keep their own IDs.</p>
+    </details>
+  </figure>
+
+  <nav class="job-views" id="job-views" aria-label="Job views">
+    <button type="button" data-job-view="browse" aria-pressed="true">Browse</button>
+    <button type="button" data-job-view="shortlist" aria-pressed="false">Shortlist</button>
+    <button type="button" data-job-view="hidden" aria-pressed="false">Hidden</button>
+    <span class="spacer"></span>
+    <button type="button" id="job-export">Export lists (JSON)</button>
+    <button type="button" id="job-import-open">Import lists…</button>
+  </nav>
+  <dialog id="import-dialog">
+    <form method="dialog" class="stack">
+      <h3>Import shortlist / hidden lists</h3>
+      <p class="meta">Accepts a dashboard export (<code>job-search-lists.json</code>) or the old dashboard's localStorage value (<code>t3-job-search-2026-11-26-v1</code>: copy it from the browser devtools of the old page). Re-importing the same content is skipped, so later manual changes survive.</p>
+      <label>File<input type="file" id="import-file" accept=".json,application/json"></label>
+      <label>…or paste JSON<textarea id="import-text" rows="5"></textarea></label>
+      <label>Mode<select id="import-mode"><option value="merge">Merge: only add shortlist/hidden flags</option><option value="replace">Replace: lists become exactly this file (and its discount)</option></select></label>
+      <label class="inline"><input type="checkbox" id="import-force"> Apply again even if this exact file was imported before</label>
+      <div class="row"><button value="cancel">Cancel</button><button id="import-go" value="ok" class="primary">Import</button></div>
+    </form>
+  </dialog>
+  <div class="row-between" id="job-results"><h2 id="job-count" aria-live="polite">Loading…</h2><span class="meta" id="job-paid"></span></div>
+  <nav class="job-nav"><button type="button" id="job-previous-top">Previous</button><span id="job-page-top" class="meta"></span><button type="button" id="job-next-top">Next</button></nav>
+  <div class="job-list" id="job-list" aria-label="Job postings"></div>
+  <nav class="job-nav"><button type="button" id="job-previous">Previous</button><span id="job-page" class="meta" aria-live="polite"></span><button type="button" id="job-next">Next</button></nav>
+</section>
+
+<!-- ================= RÉSUMÉS ================= -->
+<section id="view-resumes" class="view" hidden>
+  <div class="resume-layout">
+    <aside class="panel doc-list" id="doc-list" aria-label="Résumés"></aside>
+    <div class="editor-col">
+      <div id="doc-banner"></div>
+      <div id="editor" class="panel"></div>
+    </div>
+    <aside class="preview-col">
+      <div class="panel" id="preview-panel"></div>
+      <div class="panel" id="revision-panel"></div>
+      <div class="panel" id="doc-notes-panel"></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ================= LIBRARY ================= -->
+<section id="view-library" class="view" hidden><div id="library" class="stack"></div></section>
+
+<!-- ================= QUEUE ================= -->
+<section id="view-queue" class="view" hidden><div id="queue" class="stack"></div></section>
+
+<!-- ================= ACTIVITY ================= -->
+<section id="view-activity" class="view" hidden><div id="activity" class="stack"></div></section>
+</main>
+
+<dialog id="modal"><div id="modal-body"></div><form method="dialog" class="row"><button>Close</button></form></dialog>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

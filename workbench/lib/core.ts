@@ -86,7 +86,7 @@ export async function listAllJobs() {
 
 // ---------------- job state (shortlist / hidden / status) ----------------
 const blankState = (id) => ({ id, shortlisted: false, hidden: false, status: "new", history: [] });
-export async function getJobState(id) { return readJson(paths.jobState(safeId(id)), null) || { ...blankState(id), rev: 0 }; }
+export async function getJobState(id) { return (await readJson(paths.jobState(safeId(id)), null)) || { ...blankState(id), rev: 0 }; }
 
 export async function setJobState(id, changes, { actor, expectRev } = {}) {
   safeId(id);

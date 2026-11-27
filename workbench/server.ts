@@ -1,0 +1,261 @@
+// Local-only HTTP server: a live view over the authoritative files.
+// All writes go to files (via lib); a recursive watcher + periodic rescan turn file changes
+// (from this server, the CLI, agents or hand edits) into SSE events with replay on reconnect.
+import http from "node:http";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as core from "./lib/core.ts";
+import * as res from "./lib/resumes.ts";
+import * as imp from "./lib/importers.ts";
+import { dataRoot, p, rel, WorkbenchError, REPO_ROOT, randomId, sha256 } from "./lib/store.ts";
+
+const HOST = "127.0.0.1";
+const PORT = Number(process.env.PORT || process.env.WORKBENCH_PORT || 4317);
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
+const EPOCH = Date.now().toString(36) + randomId(2);
+
+// ---------------- in-memory derived index (rebuildable from files) ----------------
+type Rec = { kind: string; id: string; record: any; sig: string };
+const index = new Map<string, Rec>();             // relpath -> record
+const problems = new Map<string, any>();          // relpath -> problem (last good kept in index)
+const events: any[] = [];
+let seq = 0;
+const clients = new Set<http.ServerResponse>();
+
+function classify(relPath: string): { kind: string; id: string } | null {
+  const parts = relPath.split("/");
+  if (!relPath.endsWith(".json") || /\.(tmp|lock)$/.test(relPath) || relPath.includes(".tmp-")) return null;
+  const base = parts[parts.length - 1].slice(0, -5);
+  switch (parts[0]) {
+    case "jobs": return parts.length === 2 ? { kind: "job", id: base } : null;
+    case "job-state": return parts.length === 2 ? { kind: "jobState", id: base } : null;
+    case "notes": return parts.length === 2 ? { kind: "note", id: base } : null;
+    case "actions": return parts.length === 2 ? { kind: "action", id: base } : null;
+    case "usage": return parts.length === 2 ? { kind: "usage", id: base } : null;
+    case "settings.json": return { kind: "settings", id: "settings" };
+    case "exports": return parts.length === 3 && base === "manifest" ? { kind: "export", id: parts[1] } : null;
+    case "resumes":
+      if (parts.length === 3 && base === "doc") return { kind: "doc", id: parts[1] };
+      if (parts.length === 4 && parts[2] === "revisions") return { kind: "revision", id: `${parts[1]}@r${Number(base.slice(1))}` };
+      return null;
+    case "library":
+      if (parts[1] === "variants" && parts.length === 3) return { kind: "variant", id: base };
+      if (parts[1] === "experiences" && parts.length === 3) return { kind: "experience", id: base };
+      if (parts[1] === "presets" && parts.length === 3) return { kind: "preset", id: base };
+      if (parts.length === 2 && ["metric-rules", "evidence-sources", "meta"].includes(base)) return { kind: "libraryMeta", id: base };
+      return null;
+  }
+  return null;
+}
+function project(kind: string, rec: any) {
+  if (kind === "job") return core.jobSummary(rec);
+  if (kind === "revision") { const { content, ...meta } = rec; return meta; }
+  return rec;
+}
+function emit(ev: any) {
+  ev.seq = ++seq; ev.epoch = EPOCH; ev.at = new Date().toISOString();
+  events.push(ev); if (events.length > 20000) events.splice(0, events.length - 20000);
+  const line = `id: ${EPOCH}:${ev.seq}\nevent: change\ndata: ${JSON.stringify(ev)}\n\n`;
+  for (const c of clients) c.write(line);
+}
+async function loadPath(relPath: string, { quiet = false } = {}) {
+  const cls = classify(relPath);
+  if (!cls) return;
+  const abs = path.join(dataRoot(), relPath);
+  let text: string;
+  try { text = await fsp.readFile(abs, "utf8"); }
+  catch (e) {
+    if (e.code === "ENOENT") {
+      problems.delete(relPath);
+      if (index.delete(relPath) && !quiet) emit({ op: "delete", kind: cls.kind, id: cls.id, path: relPath });
+      return;
+    }
+    return;
+  }
+  const sig = sha256(text);
+  if (index.get(relPath)?.sig === sig && !problems.has(relPath)) return;
+  let record;
+  try { record = JSON.parse(text.replace(/^﻿/, "")); if (!record || typeof record !== "object") throw new Error("not a JSON object"); }
+  catch (e) {
+    if (text.trim() === "") return; // mid-write by an external editor; the next change event will carry content
+    const prob = { path: relPath, kind: cls.kind, id: cls.id, message: e.message, at: new Date().toISOString(), keeping: index.has(relPath) ? "last good version" : "nothing (never loaded)" };
+    const was = problems.get(relPath)?.message;
+    problems.set(relPath, prob);
+    if (!quiet && was !== prob.message) emit({ op: "problem", kind: cls.kind, id: cls.id, path: relPath, problem: prob });
+    return;
+  }
+  if (problems.delete(relPath) && !quiet) emit({ op: "problem-cleared", kind: cls.kind, id: cls.id, path: relPath });
+  index.set(relPath, { ...cls, record, sig });
+  if (!quiet) emit({ op: "upsert", kind: cls.kind, id: cls.id, path: relPath, rev: record.rev ?? null, record: project(cls.kind, record) });
+}
+async function walk(dir: string, out: string[] = []) {
+  let ents: fs.Dirent[] = [];
+  try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    const abs = path.join(dir, e.name);
+    if (e.isDirectory()) { if (e.name !== "renders" && e.name !== ".cache" && !e.name.includes(".tmp-")) await walk(abs, out); }
+    else out.push(rel(abs));
+  }
+  return out;
+}
+async function fullScan(quiet: boolean) {
+  const files = new Set(await walk(dataRoot()));
+  for (const f of files) await loadPath(f, { quiet });
+  for (const k of [...index.keys()]) if (!files.has(k)) await loadPath(k, { quiet });
+  for (const k of [...problems.keys()]) if (!files.has(k)) problems.delete(k);
+}
+const pending = new Map<string, NodeJS.Timeout>();
+function startWatcher() {
+  fs.mkdirSync(dataRoot(), { recursive: true });
+  const w = fs.watch(dataRoot(), { recursive: true }, (_t, name) => {
+    if (!name) return;
+    const r = String(name).split(path.sep).join("/");
+    if (r.startsWith("renders/") || /\.(tmp|lock)$/.test(r)) return;
+    clearTimeout(pending.get(r));
+    pending.set(r, setTimeout(() => { pending.delete(r); loadPath(r).catch(() => {}); }, 25));
+  });
+  w.on("error", (e) => console.error("watcher error", e));
+  // Safety net for missed watcher notifications (network drives, editors that swap files, sleep).
+  setInterval(() => fullScan(false).catch(() => {}), 5000).unref();
+}
+const all = (kind: string) => [...index.values()].filter(r => r.kind === kind).map(r => project(kind, r.record));
+
+// ---------------- HTTP ----------------
+const send = (resp: http.ServerResponse, code: number, obj: any) => {
+  resp.writeHead(code, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  resp.end(JSON.stringify(obj));
+};
+async function readBody(req: http.IncomingMessage) {
+  const chunks: Buffer[] = []; let n = 0;
+  for await (const c of req) { n += c.length; if (n > 20e6) throw new WorkbenchError("bad_request", "Body too large"); chunks.push(c); }
+  const t = Buffer.concat(chunks).toString("utf8");
+  if (!t) return {};
+  try { return JSON.parse(t); } catch { throw new WorkbenchError("bad_request", "Body must be JSON"); }
+}
+const MIME: any = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".svg": "image/svg+xml", ".md": "text/markdown; charset=utf-8", ".json": "application/json" };
+async function sendFile(resp: http.ServerResponse, file: string, download?: string) {
+  try {
+    const buf = await fsp.readFile(file);
+    const h: any = { "content-type": MIME[path.extname(file)] || "application/octet-stream", "cache-control": "no-store" };
+    if (download) h["content-disposition"] = `attachment; filename="${download}"`;
+    resp.writeHead(200, h); resp.end(buf);
+  } catch { send(resp, 404, { ok: false, error: { code: "not_found", message: "File not found" } }); }
+}
+const inside = (base: string, f: string) => { const r = path.resolve(base, f); if (!r.startsWith(path.resolve(base) + path.sep)) throw new WorkbenchError("bad_request", "Bad path"); return r; };
+
+type Route = [string, RegExp, (m: RegExpMatchArray, body: any, q: URLSearchParams, actor: string) => Promise<any>];
+const routes: Route[] = [
+  ["GET", /^\/api\/bootstrap$/, async () => ({
+    epoch: EPOCH, seq, data_root: dataRoot(),
+    jobs: all("job"), jobState: all("jobState"), notes: all("note"), actions: all("action"), docs: all("doc"),
+    revisions: all("revision"), variants: all("variant"), experiences: all("experience"), presets: all("preset"),
+    libraryMeta: Object.fromEntries([...index.values()].filter(r => r.kind === "libraryMeta").map(r => [r.id, r.record])),
+    settings: index.get("settings.json")?.record || { contract_discount_percent: 30 }, usage: all("usage"), exports: all("export"),
+    problems: [...problems.values()], statuses: core.STATUSES,
+  })],
+  ["GET", /^\/api\/problems$/, async () => [...problems.values()]],
+  ["GET", /^\/api\/jobs\/([^/]+)$/, async (m) => ({ ...(await core.getJob(m[1])), state: await core.getJobState(m[1]), resume: await res.resolveJobResume(m[1]) })],
+  ["POST", /^\/api\/jobs$/, async (_m, b, _q, actor) => core.addJob(b.job || b, { actor, round: b.round })],
+  ["POST", /^\/api\/jobs\/([^/]+)\/state$/, async (m, b, _q, actor) => core.setJobState(m[1], b.changes || {}, { actor, expectRev: b.expectRev })],
+  ["GET", /^\/api\/jobs\/([^/]+)\/resume$/, async (m) => res.resolveJobResume(m[1])],
+  ["POST", /^\/api\/jobs\/([^/]+)\/assign$/, async (m, b, _q, actor) => res.assignResume(m[1], b.doc || null, { actor })],
+  ["POST", /^\/api\/lists\/import$/, async (_m, b, _q, actor) => core.importLists(b.payload, { actor, mode: b.mode || "merge", source: b.source || "browser upload", force: Boolean(b.force) })],
+  ["GET", /^\/api\/lists\/export$/, async () => core.exportLists()],
+  ["GET", /^\/api\/settings$/, async () => core.getSettings()],
+  ["POST", /^\/api\/settings$/, async (_m, b, _q, actor) => core.setSettings(b, { actor, expectRev: b.expectRev })],
+  ["POST", /^\/api\/notes$/, async (_m, b, _q, actor) => core.addNote({ ...b, author: actor })],
+  ["POST", /^\/api\/notes\/([^/]+)$/, async (m, b, _q, actor) => core.updateNote(m[1], b.changes || {}, { actor, expectRev: b.expectRev })],
+  ["GET", /^\/api\/actions$/, async (_m, _b, q) => core.listActions({ state: q.get("state") || undefined, type: q.get("type") || undefined })],
+  ["POST", /^\/api\/actions$/, async (_m, b, _q, actor) => core.createAction({ ...b, actor })],
+  ["POST", /^\/api\/actions\/claim-next$/, async (_m, b, _q, actor) => ({ action: await core.claimNext({ agent: b.agent || actor, type: b.type, leaseMinutes: b.leaseMinutes }) })],
+  ["POST", /^\/api\/actions\/([^/]+)\/(claim|complete|release|cancel|reopen)$/, async (m, b, _q, actor) => {
+    const agent = b.agent || actor;
+    if (m[2] === "claim") return core.claimAction(m[1], { agent, leaseMinutes: b.leaseMinutes });
+    if (m[2] === "complete") return core.completeAction(m[1], { agent, result: b.result, force: b.force });
+    if (m[2] === "release") return core.releaseAction(m[1], { agent, reason: b.reason });
+    if (m[2] === "cancel") return core.cancelAction(m[1], { actor, reason: b.reason });
+    return core.reopenAction(m[1], { actor, reason: b.reason });
+  }],
+  ["POST", /^\/api\/tailoring-requests$/, async (_m, b, _q, actor) => res.requestTailoring({ job: b.job, doc: b.doc, instructions: b.instructions, actor })],
+  ["GET", /^\/api\/docs$/, async () => all("doc").map(res.docSummary)],
+  ["POST", /^\/api\/docs$/, async (_m, b, _q, actor) => res.branchDoc({ from: b.from || "master", revision: b.revision, forJob: b.forJob, title: b.title, actor })],
+  ["GET", /^\/api\/docs\/([a-z0-9-]+)$/, async (m) => res.getDoc(m[1])],
+  ["GET", /^\/api\/docs\/([a-z0-9-]+)\/revisions$/, async (m) => res.listRevisions(m[1])],
+  ["GET", /^\/api\/refs\/([^/]+)$/, async (m) => res.resolveRef(decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/docs\/([a-z0-9-]+)\/patch$/, async (m, b, _q, actor) => res.patchDoc(m[1], b.ops, { actor, expectRev: b.expectRev, commit: b.commit, message: b.message })],
+  ["POST", /^\/api\/docs\/([a-z0-9-]+)\/commit$/, async (m, b, _q, actor) => res.commitDoc(m[1], { actor, message: b.message, expectRev: b.expectRev })],
+  ["POST", /^\/api\/docs\/([a-z0-9-]+)\/reset$/, async (m, b, _q, actor) => res.resetWorking(m[1], { revision: b.revision, actor, expectRev: b.expectRev })],
+  ["POST", /^\/api\/docs\/([a-z0-9-]+)\/meta$/, async (m, b, _q, actor) => res.updateDocMeta(m[1], b, { actor, expectRev: b.expectRev })],
+  ["POST", /^\/api\/preview-ops$/, async (_m, b) => { const d = await res.getDoc(b.doc); const content = res.applyOps(d.working.content, b.ops || []); return { content, lint: await res.lintContent(content), render: await res.renderContent(content) }; }],
+  ["GET", /^\/api\/diff$/, async (_m, _b, q) => res.diffRefs(q.get("a"), q.get("b"))],
+  ["GET", /^\/api\/lint\/([^/]+)$/, async (m) => res.lintContent((await res.resolveRef(decodeURIComponent(m[1]))).content)],
+  ["POST", /^\/api\/render$/, async (_m, b) => res.renderRef(b.ref)],
+  ["POST", /^\/api\/exports$/, async (_m, b, _q, actor) => res.exportRevision(b.ref, { formats: b.formats || ["pdf", "docx"], jobs: b.jobs || [], actor })],
+  ["POST", /^\/api\/usage$/, async (_m, b, _q, actor) => res.markUsed({ job: b.job, ref: b.ref, exportId: b.export, note: b.note, actor })],
+  ["GET", /^\/api\/library$/, async () => core.listLibrary()],
+  ["POST", /^\/api\/library\/variants$/, async (_m, b, _q, actor) => core.addVariant({ ...b, actor })],
+  ["POST", /^\/api\/library\/variants\/([^/]+)$/, async (m, b, _q, actor) => core.updateVariant(m[1], b.changes || {}, { actor, expectRev: b.expectRev })],
+  ["POST", /^\/api\/library\/achievements$/, async (_m, b, _q, actor) => core.addAchievement({ ...b, actor })],
+  ["POST", /^\/api\/rescan$/, async () => { await fullScan(false); return { seq, problems: [...problems.values()] }; }],
+];
+
+const server = http.createServer(async (req, resp) => {
+  const url = new URL(req.url || "/", `http://${HOST}`);
+  // Loopback only + DNS-rebinding guard + same-origin writes.
+  const host = String(req.headers.host || "");
+  if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) { resp.writeHead(403); resp.end("Forbidden host"); return; }
+  if (req.method !== "GET" && req.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(String(req.headers.origin))) { resp.writeHead(403); resp.end("Forbidden origin"); return; }
+  try {
+    if (url.pathname === "/api/events") {
+      resp.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      const last = String(req.headers["last-event-id"] || url.searchParams.get("since") || "");
+      const [ep, s] = last.includes(":") ? last.split(":") : [url.searchParams.get("epoch") || "", last];
+      const since = Number(s);
+      resp.write(`retry: 1500\nevent: hello\ndata: ${JSON.stringify({ epoch: EPOCH, seq })}\n\n`);
+      if (last) {
+        const oldest = events.length ? events[0].seq : seq + 1;
+        if (ep !== EPOCH || !Number.isFinite(since) || since < oldest - 1) resp.write(`event: resync\ndata: ${JSON.stringify({ epoch: EPOCH, seq, reason: ep !== EPOCH ? "server restarted" : "too far behind" })}\n\n`);
+        else for (const ev of events) if (ev.seq > since) resp.write(`id: ${EPOCH}:${ev.seq}\nevent: change\ndata: ${JSON.stringify(ev)}\n\n`);
+      }
+      clients.add(resp);
+      const ping = setInterval(() => resp.write(`: ping ${seq}\n\n`), 15000);
+      req.on("close", () => { clients.delete(resp); clearInterval(ping); });
+      return;
+    }
+    let m: RegExpMatchArray | null;
+    if ((m = url.pathname.match(/^\/files\/renders\/([0-9a-f]{24})\/([a-z0-9-]+\.(png|pdf|docx))$/))) return sendFile(resp, inside(p("renders"), `${m[1]}/${m[2]}`), url.searchParams.get("download") || undefined);
+    if ((m = url.pathname.match(/^\/files\/exports\/([A-Za-z0-9-]+)\/([A-Za-z0-9@._-]+)$/))) return sendFile(resp, inside(p("exports"), `${m[1]}/${m[2]}`), m[2]);
+    if ((m = url.pathname.match(/^\/files\/resumes\/([a-z0-9-]+)\/(originals|reference)\/([A-Za-z0-9._-]+)$/))) return sendFile(resp, inside(p("resumes"), `${m[1]}/${m[2]}/${m[3]}`));
+    if ((m = url.pathname.match(/^\/files\/context\/([A-Za-z0-9._-]+\.(md|json))$/))) return sendFile(resp, inside(path.join(REPO_ROOT, "resume-context"), m[1]));
+    if (url.pathname === "/" || url.pathname === "/index.html") return sendFile(resp, path.join(PUBLIC, "index.html"));
+    if ((m = url.pathname.match(/^\/(app\.js|styles\.css|icon\.svg)$/))) return sendFile(resp, path.join(PUBLIC, m[1]));
+    for (const [method, re, fn] of routes) {
+      if (req.method !== method) continue;
+      const mm = url.pathname.match(re);
+      if (!mm) continue;
+      const body = method === "POST" ? await readBody(req) : {};
+      const actor = String(req.headers["x-actor"] || body.actor || "editor").slice(0, 60);
+      const result = await fn(mm, body, url.searchParams, actor);
+      return send(resp, 200, { ok: true, result, seq });
+    }
+    send(resp, 404, { ok: false, error: { code: "not_found", message: "No route " + req.method + " " + url.pathname } });
+  } catch (e) {
+    const code = e.code === "conflict" ? 409 : e.code === "not_found" ? 404 : e.code === "bad_request" ? 400 : e.code === "malformed" ? 422 : 500;
+    if (code === 500) console.error(e);
+    send(resp, code, { ok: false, error: { code: e.code || "error", message: e.message, details: e.details } });
+  }
+});
+
+async function main() {
+  if (process.argv.includes("--import") || !fs.existsSync(p("resumes", "master", "doc.json"))) {
+    console.log("Importing existing data into", dataRoot());
+    const r = await imp.importAll({ actor: "import" });
+    console.log(`  jobs ${r.reports.counts.total}, variants ${r.library.variants}, saved résumés ${r.saved_resumes.length}, master ${r.master.master}`);
+  }
+  await fullScan(true);
+  startWatcher();
+  server.listen(PORT, HOST, () => console.log(`Workbench: http://${HOST}:${PORT}/  (data: ${dataRoot()}, ${index.size} files indexed, ${problems.size} problems)`));
+}
+main().catch((e) => { console.error(e); process.exit(1); });

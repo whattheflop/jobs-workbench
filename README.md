@@ -1,3 +1,3 @@
 # Jobs Workbench
 
-Open `prototypes/dashboard.html` in a browser to explore the standalone job-search prototype. The postings are fictional.
+The file-backed workbench brings job review and résumé editing into one loopback browser. See `prototypes/dashboard.html` for the standalone predecessor. This historical snapshot expects local archive inputs.
