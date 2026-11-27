@@ -100,9 +100,9 @@ export function parseResumeDocx(buf) {
 
 // ---------- builder ----------
 const F = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>';
-const RUN = (text, { b = false, i = false, color = "222222", sz = 20, spacing, tab = false, u = false } = {}) =>
+const RUN = (text, { b = false, i = false, color = "222222", sz = 20, spacing, tab = false, u = false }: any = {}) =>
   `<w:r><w:rPr>${F}${b ? "<w:b/>" : '<w:b w:val="0"/>'}${i ? "<w:i/>" : '<w:i w:val="0"/>'}<w:color w:val="${color}"/>${spacing ? `<w:spacing w:val="${spacing}"/>` : ""}<w:sz w:val="${sz}"/>${u ? '<w:u w:val="single"/>' : ""}</w:rPr>${tab ? "<w:tab/>" : ""}<w:t xml:space="preserve">${esc(text)}</w:t></w:r>`;
-const PARA = ({ after, line = 230, tabs, ind = '<w:ind w:left="0"/>', border, sz = 20 }, runs) =>
+const PARA = ({ after, line = 230, tabs, ind = '<w:ind w:left="0"/>', border, sz = 20 }: any, runs: string) =>
   `<w:p><w:pPr>${border || ""}${tabs ? `<w:tabs>${tabs}</w:tabs>` : ""}<w:spacing w:before="0" w:after="${after}" w:line="${line}" w:lineRule="exact"/>${ind}<w:rPr>${F}<w:sz w:val="${sz}"/></w:rPr></w:pPr>${runs}</w:p>`;
 const RIGHT = '<w:tab w:val="right" w:pos="10178"/>';
 const SEP = (text) => RUN(text, { color: "A9BCD0", sz: 20 });
@@ -160,7 +160,7 @@ export function buildDocumentXml(resume) {
 const TEMPLATE_DIR = () => path.join(REPO_ROOT, "workbench", "template");
 
 /** Deterministic DOCX bytes for a structured résumé, using the archived package parts of the November layout. */
-export function buildDocx(resume, { title = "Candidate Name", created = "2026-11-25T00:00:00Z" } = {}) {
+export function buildDocx(resume, { title = "Candidate Name", created = "2026-11-25T00:00:00Z" }: any = {}) {
   const dir = TEMPLATE_DIR();
   const read = (n) => fs.readFileSync(path.join(dir, n));
   const { xml, rels } = buildDocumentXml(resume);

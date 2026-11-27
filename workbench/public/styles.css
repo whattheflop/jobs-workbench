@@ -135,3 +135,10 @@ dialog::backdrop { background: #0006; }
 table.simple { border-collapse: collapse; width: 100%; font-size: 13px; }
 table.simple td, table.simple th { border-bottom: 1px solid var(--border); padding: 4px 6px; text-align: left; vertical-align: top; }
 code { font-size: 12px; }
+
+.ask-buttons { display: flex; flex-direction: row-reverse; justify-content: flex-start; gap: 6px; }
+.note.reply { margin-left: 18px; }
+.stale { color: var(--warn); }
+.suggest { border: 1px dashed var(--border); border-radius: 8px; padding: 6px 8px; margin: 4px 0; font-size: 13px; }
+.lib-filter { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+.lib-filter label { display: grid; gap: 2px; font-size: 12px; }

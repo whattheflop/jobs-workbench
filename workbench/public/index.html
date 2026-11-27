@@ -57,11 +57,14 @@
 
   <nav class="job-views" id="job-views" aria-label="Job views">
     <button type="button" data-job-view="browse" aria-pressed="true">Browse</button>
+    <button type="button" data-job-view="unreviewed" aria-pressed="false">Unreviewed</button>
     <button type="button" data-job-view="shortlist" aria-pressed="false">Shortlist</button>
+    <button type="button" data-job-view="stretch" aria-pressed="false">Stretch</button>
     <button type="button" data-job-view="hidden" aria-pressed="false">Hidden</button>
     <span class="spacer"></span>
     <button type="button" id="job-export">Export lists (JSON)</button>
     <button type="button" id="job-import-open">Import lists…</button>
+    <button type="button" id="job-batch-open">Import jobs JSON…</button>
   </nav>
   <dialog id="import-dialog">
     <form method="dialog" class="stack">
@@ -106,6 +109,7 @@
 <section id="view-activity" class="view" hidden><div id="activity" class="stack"></div></section>
 </main>
 
+<dialog id="ask" aria-label="Question"></dialog>
 <dialog id="modal"><div id="modal-body"></div><form method="dialog" class="row"><button>Close</button></form></dialog>
 <script src="/app.js" type="module"></script>
 </body>

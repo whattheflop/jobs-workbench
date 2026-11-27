@@ -78,14 +78,14 @@ export async function createExclusive(file, data) {
   } finally { await fsp.rm(tmp, { force: true }); }
 }
 
-export async function readJson(file, fallback) {
+export async function readJson(file, fallback?: any) {
   let text;
   try { text = await retry(() => fsp.readFile(file, "utf8")); }
   catch (e) { if (e.code === "ENOENT" && fallback !== undefined) return fallback; if (e.code === "ENOENT") throw new WorkbenchError("not_found", "Not found: " + rel(file)); throw e; }
   try { return JSON.parse(text.replace(/^﻿/, "")); }
   catch (e) { throw new WorkbenchError("malformed", `Malformed JSON in ${rel(file)}: ${e.message}`, { file: rel(file) }); }
 }
-export function readJsonSync(file, fallback) {
+export function readJsonSync(file, fallback?: any) {
   try { return JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, "")); }
   catch (e) { if (e.code === "ENOENT" && fallback !== undefined) return fallback; throw e; }
 }
@@ -95,7 +95,7 @@ export async function listJson(dir) {
 }
 
 /** Cross-process lock using an exclusively-created lock file. Stale locks (>30s) are broken. */
-export async function withLock(file, fn, { timeoutMs = 15000 } = {}) {
+export async function withLock(file, fn, { timeoutMs = 15000 }: any = {}) {
   const lock = file + ".lock";
   ensureDir(path.dirname(lock));
   const start = Date.now();
@@ -127,7 +127,7 @@ export async function withLock(file, fn, { timeoutMs = 15000 } = {}) {
  * expectRev: number → must match current rev (conflict otherwise); null/undefined → no check.
  * mutate(current) returns the new record (rev/updated_at are set here) or undefined for no change.
  */
-export async function updateJson(file, mutate, { expectRev, create, actor } = {}) {
+export async function updateJson(file, mutate, { expectRev, create, actor }: any = {}) {
   return withLock(file, async () => {
     let current = await readJson(file, null);
     if (!current) {
@@ -148,4 +148,4 @@ export async function updateJson(file, mutate, { expectRev, create, actor } = {}
   });
 }
 
-export function actorOf(x) { return (x && String(x).trim()) || process.env.WORKBENCH_ACTOR || "editor"; }
+export function actorOf(x?: any) { return (x && String(x).trim()) || process.env.WORKBENCH_ACTOR || "editor"; }

@@ -19,6 +19,7 @@ const EPOCH = Date.now().toString(36) + randomId(2);
 // ---------------- in-memory derived index (rebuildable from files) ----------------
 type Rec = { kind: string; id: string; record: any; sig: string };
 const index = new Map<string, Rec>();             // relpath -> record
+const stamps = new Map<string, string>(); // relpath -> "mtimeMs:size" of the last read
 const problems = new Map<string, any>();          // relpath -> problem (last good kept in index)
 const events: any[] = [];
 let seq = 0;
@@ -39,6 +40,7 @@ function classify(relPath: string): { kind: string; id: string } | null {
     case "resumes":
       if (parts.length === 3 && base === "doc") return { kind: "doc", id: parts[1] };
       if (parts.length === 4 && parts[2] === "revisions") return { kind: "revision", id: `${parts[1]}@r${Number(base.slice(1))}` };
+      if (parts.length === 4 && parts[2] === "proposals") return { kind: "proposal", id: base };
       return null;
     case "library":
       if (parts[1] === "variants" && parts.length === 3) return { kind: "variant", id: base };
@@ -57,15 +59,16 @@ function project(kind: string, rec: any) {
 function emit(ev: any) {
   ev.seq = ++seq; ev.epoch = EPOCH; ev.at = new Date().toISOString();
   events.push(ev); if (events.length > 20000) events.splice(0, events.length - 20000);
+  persistActivity(ev);
   const line = `id: ${EPOCH}:${ev.seq}\nevent: change\ndata: ${JSON.stringify(ev)}\n\n`;
   for (const c of clients) c.write(line);
 }
-async function loadPath(relPath: string, { quiet = false } = {}) {
+async function loadPath(relPath: string, { quiet = false }: any = {}) {
   const cls = classify(relPath);
   if (!cls) return;
   const abs = path.join(dataRoot(), relPath);
   let text: string;
-  try { text = await fsp.readFile(abs, "utf8"); }
+  try { const st = await fsp.stat(abs); text = await fsp.readFile(abs, "utf8"); stamps.set(relPath, st.mtimeMs + ":" + st.size); }
   catch (e) {
     if (e.code === "ENOENT") {
       problems.delete(relPath);
@@ -100,9 +103,22 @@ async function walk(dir: string, out: string[] = []) {
   }
   return out;
 }
+let lastScan = { files: 0, read: 0, ms: 0 };
 async function fullScan(quiet: boolean) {
+  const t0 = Date.now();
   const files = new Set(await walk(dataRoot()));
-  for (const f of files) await loadPath(f, { quiet });
+  let read = 0;
+  for (const f of files) {
+    let st: fs.Stats;
+    try { st = await fsp.stat(path.join(dataRoot(), f)); } catch { continue; }
+    const stamp = st.mtimeMs + ":" + st.size;
+    if (stamps.get(f) === stamp && (index.has(f) || problems.has(f) || !classify(f))) continue; // unchanged since last read
+    read++;
+    await loadPath(f, { quiet });
+    stamps.set(f, stamp);
+  }
+  for (const k of [...stamps.keys()]) if (!files.has(k)) stamps.delete(k);
+  lastScan = { files: files.size, read, ms: Date.now() - t0 };
   for (const k of [...index.keys()]) if (!files.has(k)) await loadPath(k, { quiet });
   for (const k of [...problems.keys()]) if (!files.has(k)) problems.delete(k);
 }
@@ -112,13 +128,35 @@ function startWatcher() {
   const w = fs.watch(dataRoot(), { recursive: true }, (_t, name) => {
     if (!name) return;
     const r = String(name).split(path.sep).join("/");
-    if (r.startsWith("renders/") || /\.(tmp|lock)$/.test(r)) return;
+    if (r.startsWith("renders/") || r.startsWith(".cache/") || /\.(tmp|lock)$/.test(r)) return;
     clearTimeout(pending.get(r));
     pending.set(r, setTimeout(() => { pending.delete(r); loadPath(r).catch(() => {}); }, 25));
   });
   w.on("error", (e) => console.error("watcher error", e));
   // Safety net for missed watcher notifications (network drives, editors that swap files, sleep).
   setInterval(() => fullScan(false).catch(() => {}), 5000).unref();
+}
+// Activity log (derived, rebuildable): compact event lines in data/.cache/activity.jsonl.
+const activityFile = () => p(".cache", "activity.jsonl");
+let activityBuf: string[] = [];
+function persistActivity(ev: any) {
+  const r = ev.record || {};
+  activityBuf.push(JSON.stringify({ seq: ev.seq, epoch: ev.epoch, at: ev.at, op: ev.op, kind: ev.kind, id: ev.id, path: ev.path,
+    by: r.updated_by || r.author || r.created_by || r.decided_by || r.completed_by || r.recorded_by || null, problem: ev.problem?.message }));
+  if (activityBuf.length === 1) setTimeout(flushActivity, 200);
+}
+async function flushActivity() {
+  const lines = activityBuf; activityBuf = [];
+  if (!lines.length) return;
+  try {
+    fs.mkdirSync(p(".cache"), { recursive: true });
+    await fsp.appendFile(activityFile(), lines.join("\n") + "\n");
+    const st = await fsp.stat(activityFile());
+    if (st.size > 5e6) { const t = (await fsp.readFile(activityFile(), "utf8")).split("\n"); await fsp.writeFile(activityFile(), t.slice(-20000).join("\n")); }
+  } catch {}
+}
+async function readActivity(limit: number) {
+  try { return (await fsp.readFile(activityFile(), "utf8")).trim().split("\n").filter(Boolean).slice(-limit).reverse().map(l => JSON.parse(l)); } catch { return []; }
 }
 const all = (kind: string) => [...index.values()].filter(r => r.kind === kind).map(r => project(kind, r.record));
 
@@ -150,13 +188,22 @@ const routes: Route[] = [
   ["GET", /^\/api\/bootstrap$/, async () => ({
     epoch: EPOCH, seq, data_root: dataRoot(),
     jobs: all("job"), jobState: all("jobState"), notes: all("note"), actions: all("action"), docs: all("doc"),
-    revisions: all("revision"), variants: all("variant"), experiences: all("experience"), presets: all("preset"),
+    revisions: all("revision"), proposals: all("proposal"), variants: all("variant"), experiences: all("experience"), presets: all("preset"),
     libraryMeta: Object.fromEntries([...index.values()].filter(r => r.kind === "libraryMeta").map(r => [r.id, r.record])),
     settings: index.get("settings.json")?.record || { contract_discount_percent: 30 }, usage: all("usage"), exports: all("export"),
     problems: [...problems.values()], statuses: core.STATUSES,
   })],
   ["GET", /^\/api\/problems$/, async () => [...problems.values()]],
+  ["GET", /^\/api\/health$/, async () => ({ epoch: EPOCH, seq, indexed: index.size, problems: problems.size, last_scan: lastScan, clients: clients.size })],
   ["GET", /^\/api\/jobs\/([^/]+)$/, async (m) => ({ ...(await core.getJob(m[1])), state: await core.getJobState(m[1]), resume: await res.resolveJobResume(m[1]) })],
+  ["POST", /^\/api\/jobs\/batch$/, async (_m, b, _q, actor) => core.importJobsBatch(b.payload ?? b.jobs, { actor, board: b.board, round: b.round })],
+  ["GET", /^\/api\/activity$/, async (_m, _b, q) => { await flushActivity(); return readActivity(Math.min(5000, Number(q.get("limit") || 300))); }],
+  ["GET", /^\/api\/stale-drafts$/, async () => res.staleDrafts()],
+  ["POST", /^\/api\/backup$/, async () => core.backupData({})],
+  ["GET", /^\/api\/proposals$/, async (_m, _b, q) => res.listProposals(q.get("doc") || undefined)],
+  ["POST", /^\/api\/docs\/([a-z0-9-]+)\/proposals$/, async (m, b, _q, actor) => res.proposeChange(m[1], { ops: b.ops, message: b.message, action: b.action, actor })],
+  ["GET", /^\/api\/docs\/([a-z0-9-]+)\/proposals\/([a-z0-9-]+)\/preview$/, async (m, _b, q) => res.previewProposal(m[1], m[2], { render: q.get("render") === "1" })],
+  ["POST", /^\/api\/docs\/([a-z0-9-]+)\/proposals\/([a-z0-9-]+)\/decide$/, async (m, b, _q, actor) => res.decideProposal(m[1], m[2], { decision: b.decision, reason: b.reason, commit: b.commit, message: b.message, actor })],
   ["POST", /^\/api\/jobs$/, async (_m, b, _q, actor) => core.addJob(b.job || b, { actor, round: b.round })],
   ["POST", /^\/api\/jobs\/([^/]+)\/state$/, async (m, b, _q, actor) => core.setJobState(m[1], b.changes || {}, { actor, expectRev: b.expectRev })],
   ["GET", /^\/api\/jobs\/([^/]+)\/resume$/, async (m) => res.resolveJobResume(m[1])],
@@ -179,8 +226,8 @@ const routes: Route[] = [
     return core.reopenAction(m[1], { actor, reason: b.reason });
   }],
   ["POST", /^\/api\/tailoring-requests$/, async (_m, b, _q, actor) => res.requestTailoring({ job: b.job, doc: b.doc, instructions: b.instructions, actor })],
-  ["GET", /^\/api\/docs$/, async () => all("doc").map(res.docSummary)],
-  ["POST", /^\/api\/docs$/, async (_m, b, _q, actor) => res.branchDoc({ from: b.from || "master", revision: b.revision, forJob: b.forJob, title: b.title, actor })],
+  ["GET", /^\/api\/docs$/, async () => { const mh = index.get("resumes/master/doc.json")?.record?.head_revision; return all("doc").map((d: any) => res.docSummary(d, mh)); }],
+  ["POST", /^\/api\/docs$/, async (_m, b, _q, actor) => res.branchDoc({ from: b.from || "master", revision: b.revision, forJob: b.forJob, title: b.title, actor, assign: b.assign || "if-unassigned" })],
   ["GET", /^\/api\/docs\/([a-z0-9-]+)$/, async (m) => res.getDoc(m[1])],
   ["GET", /^\/api\/docs\/([a-z0-9-]+)\/revisions$/, async (m) => res.listRevisions(m[1])],
   ["GET", /^\/api\/refs\/([^/]+)$/, async (m) => res.resolveRef(decodeURIComponent(m[1]))],
@@ -193,7 +240,7 @@ const routes: Route[] = [
   ["GET", /^\/api\/lint\/([^/]+)$/, async (m) => res.lintContent((await res.resolveRef(decodeURIComponent(m[1]))).content)],
   ["POST", /^\/api\/render$/, async (_m, b) => res.renderRef(b.ref)],
   ["POST", /^\/api\/exports$/, async (_m, b, _q, actor) => res.exportRevision(b.ref, { formats: b.formats || ["pdf", "docx"], jobs: b.jobs || [], actor })],
-  ["POST", /^\/api\/usage$/, async (_m, b, _q, actor) => res.markUsed({ job: b.job, ref: b.ref, exportId: b.export, note: b.note, actor })],
+  ["POST", /^\/api\/usage$/, async (_m, b, _q, actor) => res.markUsed({ job: b.job, ref: b.ref, exportId: b.export, note: b.note, actor, setStatus: Boolean(b.setStatus) })],
   ["GET", /^\/api\/library$/, async () => core.listLibrary()],
   ["POST", /^\/api\/library\/variants$/, async (_m, b, _q, actor) => core.addVariant({ ...b, actor })],
   ["POST", /^\/api\/library\/variants\/([^/]+)$/, async (m, b, _q, actor) => core.updateVariant(m[1], b.changes || {}, { actor, expectRev: b.expectRev })],
@@ -229,8 +276,15 @@ const server = http.createServer(async (req, resp) => {
     if ((m = url.pathname.match(/^\/files\/exports\/([A-Za-z0-9-]+)\/([A-Za-z0-9@._-]+)$/))) return sendFile(resp, inside(p("exports"), `${m[1]}/${m[2]}`), m[2]);
     if ((m = url.pathname.match(/^\/files\/resumes\/([a-z0-9-]+)\/(originals|reference)\/([A-Za-z0-9._-]+)$/))) return sendFile(resp, inside(p("resumes"), `${m[1]}/${m[2]}/${m[3]}`));
     if ((m = url.pathname.match(/^\/files\/context\/([A-Za-z0-9._-]+\.(md|json))$/))) return sendFile(resp, inside(path.join(REPO_ROOT, "resume-context"), m[1]));
-    if (url.pathname === "/" || url.pathname === "/index.html") return sendFile(resp, path.join(PUBLIC, "index.html"));
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      // version static assets per server start + file mtime so browsers never run a stale app.js
+      const v = async (f: string) => EPOCH + "-" + Math.round((await fsp.stat(path.join(PUBLIC, f))).mtimeMs).toString(36);
+      const html = (await fsp.readFile(path.join(PUBLIC, "index.html"), "utf8"))
+        .replace('src="/app.js"', `src="/app.js?v=${await v("app.js")}"`).replace('href="/styles.css"', `href="/styles.css?v=${await v("styles.css")}"`);
+      resp.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); resp.end(html); return;
+    }
     if ((m = url.pathname.match(/^\/(app\.js|styles\.css|icon\.svg)$/))) return sendFile(resp, path.join(PUBLIC, m[1]));
+    if (process.env.WORKBENCH_TEST === "1" && url.pathname === "/__test/ui-smoke.js") return sendFile(resp, path.join(path.dirname(fileURLToPath(import.meta.url)), "test", "ui-smoke.js"));
     for (const [method, re, fn] of routes) {
       if (req.method !== method) continue;
       const mm = url.pathname.match(re);

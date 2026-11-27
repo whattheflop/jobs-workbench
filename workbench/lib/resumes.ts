@@ -41,9 +41,66 @@ export async function listDocs() {
   for (const d of dirs.sort()) { const doc = await readJson(path.join(p("resumes"), d, "doc.json"), null).catch(() => null); if (doc) out.push(doc); }
   return out;
 }
-export function docSummary(doc: any) {
+export function docSummary(doc: any, masterHead?: string) {
   const { working, ...rest } = doc;
-  return { ...rest, working_dirty: working ? working.content_sha256 !== doc.head_sha256 : false, working_rev: doc.rev };
+  return { ...rest, working_dirty: working ? working.content_sha256 !== doc.head_sha256 : false, working_rev: doc.rev,
+    ...(masterHead && doc.base?.doc === MASTER ? { base_outdated: doc.base.revision !== masterHead, master_head: masterHead } : {}) };
+}
+/** Drafts whose base master revision is older than the current master head. */
+export async function staleDrafts() {
+  const m = await getDoc(MASTER);
+  return (await listDocs()).filter(d => d.base?.doc === MASTER && d.base.revision !== m.head_revision && d.status !== "archived")
+    .map(d => ({ id: d.id, title: d.title, base: d.base.revision, master_head: m.head_revision }));
+}
+
+// ---------- proposals: agent (or human) changes that wait for review ----------
+const propDir = (doc: string) => path.join(docDir(doc), "proposals");
+export async function proposeChange(docId: string, { ops, message, actor, action }: any = {}) {
+  const d = await getDoc(safeDoc(docId));
+  if (d.kind === "master" && !process.env.WORKBENCH_ALLOW_MASTER_PROPOSALS) { /* allowed: master edits are reviewed too */ }
+  if (!Array.isArray(ops) || !ops.length) throw new WorkbenchError("bad_request", "ops array required");
+  const preview = applyOps(d.working.content, structuredClone(ops)); // validates now; acceptance re-checks every expect
+  const id = `prop-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomId(2)}`;
+  const rec = { id, doc: docId, status: "pending", ops, message: message || "", author: actorOf(actor), created_at: nowIso(), action: action || null,
+    base_working_sha256: d.working.content_sha256, preview_sha256: contentHash(preview), rev: 1 };
+  await createExclusive(path.join(propDir(docId), id + ".json"), jsonText(rec));
+  return rec;
+}
+export async function listProposals(docId?: string) {
+  const docs = docId ? [docId] : (await listDocs()).map(d => d.id);
+  const out = [];
+  for (const d of docs) for (const f of await listJson(propDir(d))) { const r = await readJson(path.join(propDir(d), f), null).catch(() => null); if (r) out.push(r); }
+  return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+export async function getProposal(docId: string, id: string) { return readJson(path.join(propDir(safeDoc(docId)), safeProp(id) + ".json")); }
+const safeProp = (id: string) => { if (!/^prop-[0-9a-z-]+$/.test(String(id))) throw new WorkbenchError("bad_request", "Bad proposal id"); return id; };
+/** Preview against the CURRENT working copy: resulting content, diff and lint (render on request). */
+export async function previewProposal(docId: string, id: string, { render = false }: any = {}) {
+  const p = await getProposal(docId, id);
+  const d = await getDoc(docId);
+  let content, conflict = null;
+  try { content = applyOps(d.working.content, structuredClone(p.ops)); } catch (e) { conflict = { code: e.code, message: e.message, details: e.details }; }
+  return { proposal: p, stale: d.working.content_sha256 !== p.base_working_sha256, conflict,
+    ...(content ? { diff: diffContents(d.working.content, content), lint: await lintContent(content), ...(render ? { render: await renderContent(content) } : {}) } : {}) };
+}
+export async function decideProposal(docId: string, id: string, { decision, actor, reason, commit, message }: any = {}) {
+  if (!["accept", "reject"].includes(decision)) throw new WorkbenchError("bad_request", "decision must be accept or reject");
+  const file = path.join(propDir(safeDoc(docId)), safeProp(id) + ".json");
+  const cur = await readJson(file);
+  if (cur.status !== "pending") {
+    if ((decision === "accept" && cur.status === "accepted") || (decision === "reject" && cur.status === "rejected")) return { proposal: cur, idempotent: true };
+    throw new WorkbenchError("conflict", `Proposal ${id} is already ${cur.status}`, { current: cur });
+  }
+  let applied = null;
+  if (decision === "accept") applied = await patchDoc(docId, cur.ops, { actor, commit, message: message || `Accepted ${id}: ${cur.message}` });
+  const res = await updateJson(file, (p) => {
+    if (p.status !== "pending") throw new WorkbenchError("conflict", `Proposal ${id} is already ${p.status}`);
+    p.status = decision === "accept" ? "accepted" : "rejected"; p.decided_by = actorOf(actor); p.decided_at = nowIso();
+    if (reason) p.reason = reason;
+    if (applied) { p.applied_working_sha256 = applied.doc.working.content_sha256; p.committed = applied.committed?.revision?.id || null; }
+    return p;
+  }, { actor: actorOf(actor) });
+  return { proposal: res.record, doc: applied ? docSummary(applied.doc) : undefined };
 }
 export async function getRevision(doc: string, n: number) { return readJson(revFile(safeDoc(doc), n)); }
 export async function listRevisions(doc: string) {
@@ -88,7 +145,11 @@ export async function createLibraryDoc(id: string, content: Resume, meta: any, a
  * Explicitly start a draft from master (default) or any document revision. Optional job binding is
  * written only because the caller asked for it (forJob). Never modifies the source document.
  */
-export async function branchDoc({ from = MASTER, revision, title, forJob, actor, id }: any = {}) {
+/**
+ * assign: "if-unassigned" (default) binds the job only when it has no résumé yet; "replace" rebinds it; "none" never binds.
+ * The result reports what happened in `assignment` so callers can tell the user.
+ */
+export async function branchDoc({ from = MASTER, revision, title, forJob, actor, id, assign = "if-unassigned" }: any = {}) {
   const src = await resolveRef(revision ? (String(revision).includes("@") ? revision : `${from}@${revision}`) : `${from}@head`);
   if (src.working) throw new WorkbenchError("bad_request", "Branch from a committed revision, not a working copy");
   let job = null;
@@ -99,8 +160,15 @@ export async function branchDoc({ from = MASTER, revision, title, forJob, actor,
     targets: job ? [job.id] : [], base: { doc: src.doc, revision: src.revision, content_sha256: src.content_sha256 },
     generation: { mode: "manual", live_model_call: false, note: "Copied unchanged from the base revision. Edits are manual or by agents through the CLI/API." },
   }, src.content, `Branched from ${src.revision}`, actor);
-  if (job) await setJobState(job.id, { assigned_doc: newId, reason: "draft explicitly started for this job" }, { actor });
-  return doc;
+  let assignment: any = { action: "none" };
+  if (job && assign !== "none") {
+    const st = await getJobState(job.id);
+    if (!st.assigned_doc || assign === "replace") {
+      await setJobState(job.id, { assigned_doc: newId, reason: st.assigned_doc ? `draft started for this job (replaced ${st.assigned_doc})` : "draft explicitly started for this job" }, { actor });
+      assignment = { action: st.assigned_doc ? "replaced" : "assigned", previous: st.assigned_doc || null };
+    } else assignment = { action: "kept", current: st.assigned_doc, note: `Job stays assigned to ${st.assigned_doc}; pass assign=replace to switch.` };
+  }
+  return { ...doc, assignment };
 }
 
 // ---------- job ↔ résumé resolution (explicit only) ----------
@@ -382,7 +450,9 @@ export async function exportRevision(ref: string, { formats = ["pdf", "docx"], j
   const id = `exp-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomId(2)}`;
   const dir = p("exports", id);
   ensureDir(dir);
-  const base = `Candidate-Name-${r.doc}-r${r.revision.split("@r")[1]}`;
+  let label = r.doc;
+  if (jobs.length) { try { const j0 = await getJob(jobs[0]); label = slug(j0.normalized.employer, 30) + "-" + r.doc.replace(/^draft-/, "").slice(0, 30); } catch {} }
+  const base = `Candidate-Name-${label}-r${r.revision.split("@r")[1]}`;
   const files = [];
   for (const f of formats) {
     if (!["pdf", "docx"].includes(f)) throw new WorkbenchError("bad_request", "formats: pdf, docx");
@@ -408,7 +478,7 @@ export async function listExports() {
 }
 
 /** Record that a specific immutable revision/export was used for a job (no application is sent). */
-export async function markUsed({ job, ref, exportId, note, actor }: any = {}) {
+export async function markUsed({ job, ref, exportId, note, actor, setStatus = false }: any = {}) {
   const j = await getJob(job);
   const r = await resolveRef(ref);
   if (r.working) throw new WorkbenchError("bad_request", "Mark a committed revision as used");
@@ -423,7 +493,7 @@ export async function markUsed({ job, ref, exportId, note, actor }: any = {}) {
     disclaimer: "Usage record only. The workbench never submits applications.",
   };
   await createExclusive(corePaths.usage(id), jsonText(rec));
-  await setJobState(j.id, { status: "used", reason: `résumé ${r.revision} marked used` }, { actor });
+  if (setStatus) await setJobState(j.id, { status: "used", reason: `résumé ${r.revision} marked used` }, { actor });
   return rec;
 }
 export async function listUsage(filter: any = {}) {
@@ -442,13 +512,13 @@ export async function requestTailoring({ job, doc, instructions, actor }: any = 
     doc ? `Edit draft ${doc} only (never master or other drafts).` : `Create a draft: ${cli} docs branch --from master --for-job ${j.id} --actor <agent>`,
     `Read the posting: ${cli} jobs get ${j.id}`,
     `Read evidence: resume-context/BRIEFING.md, resume-context/EVIDENCE.md and ${cli} library list`,
-    `Apply edits: ${cli} docs patch <draft> --input ops.json --actor <agent> (use expect values)`,
-    `Check metrics: ${cli} docs lint <draft>@working; render: ${cli} docs render <draft>@working`,
-    `Commit and complete: ${cli} docs commit <draft> -m "..." then ${cli} actions complete <action> --agent <agent> --input result.json`,
+    `Check your ops: ${cli} docs propose <draft> --input ops.json --dry-run (shows diff and metric lint without saving)`,
+    `Submit for review: ${cli} docs propose <draft> --input ops.json -m "why" --action <action> --actor <agent> (ops carry expect values)`,
+    `Complete: ${cli} actions complete <action> --agent <agent> --input result.json with {"proposal": "<prop-id>", "summary": "..."}. the owner previews the rendered page and accepts or rejects it.`,
   ];
   return createAction({
     type: "tailor-resume", title: `Tailor résumé for ${j.normalized.employer} – ${j.normalized.title}`,
-    instructions: (instructions ? instructions.trim() + "\n\n" : "") + "Use only evidence-backed bullets (library variants, historical wordings or new text whose evidence you cite). Keep the one-page November layout. Do not change the master.\n" + steps.map((s, i) => `${i + 1}. ${s}`).join("\n"),
+    instructions: (instructions ? instructions.trim() + "\n\n" : "") + "Use only evidence-backed bullets (library variants, historical wordings or new text whose evidence you cite). Keep the one-page November layout. Do not change the master. Submit changes as a proposal; do not patch the draft directly. See workbench/AGENTS.md.\n" + steps.map((s, i) => `${i + 1}. ${s}`).join("\n"),
     target, inputs: { job: j.id, doc: doc || null, job_description_sha256: j.description_sha256 }, priority: 3, actor,
   });
 }

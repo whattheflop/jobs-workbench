@@ -63,33 +63,38 @@ function levels(title, hint) {
   return out.length ? out : ["Unspecified"];
 }
 
-const num = (s) => {
-  let v = parseFloat(String(s).replace(/[$,\s]/g, ""));
-  if (/k$/i.test(String(s).trim())) v *= 1000;
-  return v;
-};
-
 /** Parse advertised pay text. Never invents a figure: unclear text → "Check pay"; none → "Missing". */
 export function parsePay(raw) {
   const text = String(raw ?? "").trim();
   if (!text || text === "None") return { state: "Missing", raw: "" };
   const s = text.toLowerCase();
-  const amounts = [...text.matchAll(/\$?\s?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?(k\b|K\b)?/g)]
-    .map(m => num(m[1] + (m[2] || ""))).filter(v => v >= 20);
-  if (!amounts.length) return { state: "Check pay", raw: text, basis: "", note: "No amount could be read." };
-  let basis = /per hour|\/hr|\bph\b|an hour|hourly|p\/h/.test(s) ? "Hourly" : /per day|\/day|daily|a day|p\/d/.test(s) ? "Daily" :
-    /per annum|a year|\/yr|annual|p\.?a\.?|salary|package|\bk\b/.test(s) ? "Annual" : "";
-  const low = Math.min(...amounts.slice(0, 2)), high = Math.max(...amounts.slice(0, 2));
-  if (!basis) basis = low >= 20000 ? "Annual" : low >= 300 ? "Daily" : low >= 40 ? "Hourly" : "";
+  const nums = [...text.matchAll(/(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?([kK](?![a-z]))?/g)]
+    .map(m => ({ v: parseFloat(m[1].replace(/,/g, "")), k: Boolean(m[2]), at: m.index }))
+    .filter(x => x.v >= 20 || x.k);
+  if (/wellbeing|home[- ]office|allowance|stipend|reimburse/.test(s) && !/salary|rate|per (day|hour|annum)|package|base|\d\s?k/.test(s)) return { state: "Missing", raw: "", note: "Only benefit amounts are stated." };
+  if (!nums.length) return { state: "Check pay", raw: text, basis: "", note: "No amount could be read." };
+  let [a, b] = nums;
+  // "150 - 200K" / "90-200K": a trailing k applies to the whole range
+  if (b && b.k && !a.k && a.v < 1000 && b.at - a.at < 12) a = { ...a, k: true };
+  const vals = [a, b].filter(Boolean).map(x => (x.k ? x.v * 1000 : x.v));
+  // ignore a second number that is clearly something else (e.g. "$800 per day ... 38 hours")
+  const pair = vals.length === 2 && vals[1] >= vals[0] * 0.5 && vals[1] <= vals[0] * 6 && b.at - a.at < 25 ? vals : [vals[0]];
+  const low = Math.min(...pair), high = Math.max(...pair);
+  let basis = /per hour|\/hr\b|\/hour|\d\s*ph\b|\bp\/h\b|an hour|hourly/.test(s) ? "Hourly"
+    : /per day|\/day|\bp\/d\b|\bp\.d\.?|\bpd\b|daily|a day/.test(s) ? "Daily"
+    : /per annum|a year|\/yr|annual|\bp\.?a\.?\b|salary|package|base/.test(s) || a.k ? "Annual" : "";
+  if (!basis) basis = low >= 20000 ? "Annual" : low >= 300 && low <= 3000 ? "Daily" : low >= 40 && low < 300 ? "Hourly" : "";
   if (!basis) return { state: "Check pay", raw: text, basis: "", note: "Pay period unclear." };
-  const bound = /up to|upto/.test(s) ? "up to" : /\bfrom\b|\+/.test(s) && amounts.length === 1 ? "from" : "";
+  if ((basis === "Annual" && low < 20000) || (basis === "Hourly" && low > 1000) || (basis === "Daily" && (low < 100 || low > 5000)))
+    return { state: "Check pay", raw: text, basis, note: "Amount and period disagree." };
+  if (basis === "Annual" && high > 600000) return { state: "Check pay", raw: text, basis, note: "Unusually high annual figure; confirm before ranking." };
+  const bound = /up to|upto|max(imum)?\b/.test(s) ? "up to" : /\bfrom\b|starting at|minimum|lowest end/.test(s) && pair.length === 1 ? "from" : "";
   const mult = basis === "Daily" ? 220 : basis === "Hourly" ? 38 * 52 : 1;
   const mid = (low + high) / 2;
-  if ((basis === "Annual" && low < 20000) || (basis === "Hourly" && low > 1000)) return { state: "Check pay", raw: text, basis, note: "Amount and period disagree." };
   return { state: "Ranked", raw: text, basis, low, high, mid, annual: mid * mult, annual_low: low * mult, annual_high: high * mult, bound, note: "" };
 }
 
-export function normalizeNewJob(raw, { board, round = "Agent import" } = {}) {
+export function normalizeNewJob(raw, { board, round = "Agent import" }: any = {}) {
   const b = boardName(board || raw.board || raw.source_board);
   const desc = raw.description || "";
   const { work: w, remotePolicy } = work(raw.work_arrangement || raw.workplace || "", desc + " " + (raw.location || ""));

@@ -74,13 +74,13 @@ export async function importReports({ dir = REPORT_DIR, actor }: any = {}) {
       const desc = description ?? raw.description ?? "";
       const rec = {
         schema: 1, id, board: normalized.board, listing_id: String(raw.listing_id),
-        source: { kind: "report", report_date: "2026-11-26", file: `reports/2026-11-26/${spec.file}`, index: i, round: spec.round, file_sha256: files[spec.file].sha256 },
+        source: { kind: "report", report_date: "2026-11-26", file: `reports/2026-11-26/${spec.file}`, index: i, round: spec.round, file_sha256: files[spec.file].sha256, dashboard_index: d.i },
         normalized, normalized_by: "reports/2026-11-26/job-search.html (embedded jobs-index)", detail: det,
         description: desc, description_sha256: sha256(desc), raw,
         pay_research: pr ? { file: `reports/2026-11-26/${pr.file}`, record: pr.record } : null,
         role_tags: tag ? { file: "reports/2026-11-26/next-search-role-tags.json", record: tag } : null,
       };
-      (rec as any).source_sha256 = hashJson({ raw, normalized, det, desc, pr: rec.pay_research, tag: rec.role_tags });
+      (rec as any).source_sha256 = hashJson({ importer: 2, raw, normalized, det, desc, pr: rec.pay_research, tag: rec.role_tags, order: d.i });
       const r = await writeIfChanged(paths.job(id), rec);
       counts[r]++; counts.total++;
       if (pr) counts.with_pay_research++;

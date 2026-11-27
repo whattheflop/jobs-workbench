@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Australian job search</title>
+<title>Australian and worldwide job search</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -58,6 +58,7 @@ h1, h2, h3, p, figure { margin: 0; }
 .job-pay strong { display: block; font-size: 15px; line-height: 1.2; color: var(--job-green); font-variant-numeric: tabular-nums; }
 .job-pay small { display: block; font-size: 11px; color: var(--job-muted); overflow-wrap: anywhere; }
 .job-pay.job-unranked strong { font-size: 13px; color: var(--job-muted); }
+.job-pay.job-estimate strong, .job-chart-label .job-estimate { color: light-dark(#984300, #ffb677); }
 .job-pay.job-review strong { color: var(--job-warn); }
 .job-row-footer, .job-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .job-row-footer { margin-top: 6px; gap: 6px 12px; }
@@ -105,7 +106,7 @@ h1, h2, h3, p, figure { margin: 0; }
 <body>
 <main id="jobs-report">
   <header class="job-head">
-    <h1>Australian job search</h1>
+    <h1>Australian and worldwide job search</h1>
     <p class="job-meta">Historical dashboard with fictional postings.</p>
   </header>
 
@@ -115,15 +116,17 @@ h1, h2, h3, p, figure { margin: 0; }
       <label>Contract discount (%)<input id="job-contract-reduction" type="number" value="30" min="0" max="100" step="1" aria-describedby="job-pay-method"></label>
     </div>
     <div class="job-filter-grid">
-      <label>Location<select id="job-region"><option value="">All locations</option><option>Sydney</option><option>Brisbane</option><option>Melbourne</option><option>Australia-wide</option><option>Other / unspecified</option></select></label>
+      <label>Location<select id="job-region"><option value="">All locations</option><option>Sydney</option><option>Brisbane</option><option>Melbourne</option><option>Australia-wide</option><option>International search</option><option>Other / unspecified</option></select></label>
       <label>Employment<select id="job-type"><option value="">All types</option><option>Contract</option><option>Full-time</option><option>Permanent</option><option>Part-time</option><option>Casual</option><option>Unspecified</option></select></label>
       <label>Work arrangement<select id="job-work"><option value="">All arrangements</option><option value="remote">Remote or remote option</option><option>Remote-first</option><option>Fully remote</option><option>Hybrid</option><option>On-site</option><option>Unclear</option></select></label>
       <div class="level-filter" aria-label="Levels">Level<details id="job-level"><summary id="job-level-summary">All levels</summary><div id="job-level-options" class="level-options"></div></details></div>
       <label>Role focus<select id="job-role"><option value="">All roles</option><option value="exclude-fde">Exclude FDE</option><option value="exclude-related">Exclude FDE and related</option><option value="fde-all">FDE and related</option><option value="FDE">Forward deployed engineer</option><option value="FDE-related">FDE-related</option></select></label>
       <label>Pay<select id="job-basis"><option value="">All postings</option><option value="Ranked">Rankable pay only</option><option>Annual</option><option>Daily</option><option>Hourly</option><option>Missing</option><option>Check pay</option></select></label>
-      <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option></select></label>
+      <label>Board<select id="job-board"><option value="">All boards</option><option>SEEK</option><option>LinkedIn</option><option>Indeed</option><option>Open web</option></select></label>
       <label>Sort<select id="job-sort"><option value="annual">Annualised pay ↓</option><option value="floor">Lower end of pay ↓</option><option value="title">Job title A–Z</option></select></label>
-      <label>Search round<select id="job-round"><option value="">All rounds</option><option>Lead / Staff follow-up</option><option>Initial search</option></select></label>
+      <label>Search round<select id="job-round"><option value="">All rounds</option><option>Lead / Staff follow-up</option><option>Initial search</option><option>Worldwide web search</option></select></label>
+      <label>Web eligibility<select id="job-web-geo"><option value="">All postings</option><option>Australia or global</option><option>Worth asking</option><option>Brisbane excluded</option><option>Unclassified</option></select></label>
+      <label>Web posting date<select id="job-web-date"><option value="">All postings</option><option>Verified in window</option><option>Date unverified</option></select></label>
       <label>AI work<select id="job-training"><option value="">All work</option><option value="skip">Exclude training and specialist ML</option><option value="strict">Also exclude mixed ML roles</option><option value="vendor">AI-training companies</option></select></label>
       <label>Pay evidence<select id="job-evidence"><option value="">All evidence</option><option value="employer">Exact or company evidence</option><option>Exact listing pay found</option><option>Market benchmark only</option></select></label>
     </div>
@@ -131,26 +134,28 @@ h1, h2, h3, p, figure { margin: 0; }
 
   <figure class="job-panel" aria-labelledby="job-chart-title">
     <div class="job-pay-head">
-      <h2 id="job-chart-title">Highest pay in these results</h2>
+      <h2 id="job-chart-title">Top pay comparisons</h2>
       <span class="job-meta" id="job-chart-units">AUD per year equivalent</span>
     </div>
     <div class="job-pay-chart" id="job-chart"></div>
     <details class="job-method">
       <summary>How pay is ranked</summary>
       <p id="job-pay-method">Contract pay uses a configurable 30% planning discount by default for costs such as super, leave and overhead. The discount changes the comparison figure and ranking. The original advertised rate is shown on each listing. Ranges rank by midpoint. Daily rates use 220 billable days and hourly rates use 38 hours × 52 weeks. Annualised rates are comparison estimates. Single amounts, including “up to” and “from”, are shown as stated.</p>
-      <p>Pay figures retain their original wording and may include super, bonuses or different package terms. Where local context supports it, unmarked dollar amounts are treated as AUD and clearly annual amounts may have their period inferred. Unclear, conflicting and missing amounts appear after ranked jobs. Pay research is shown separately from the advertised ranking. Company evidence takes precedence over market-only benchmarks among listings without comparable advertised pay. “Up to” entries have no stated lower bound. Each row is a source posting. Reposts can appear on multiple boards.</p>
+      <p>Pay figures retain their original wording and may include super, bonuses or different package terms. Where local context supports it, unmarked dollar amounts are treated as AUD and clearly annual amounts may have their period inferred. Unclear, conflicting and missing amounts appear after ranked jobs. Advertised figures and exact matched postings rank first, followed by employer estimates and then market benchmarks. Estimates appear in orange. Figures with unconfirmed currency are shown in their original units and excluded from the AUD ranking. “Up to” entries have no stated lower bound. Each row is a source posting. Reposts can appear on multiple boards.</p>
     </details>
   </figure>
 
   <nav class="job-views" id="job-views" aria-label="Job views">
     <button type="button" data-job-view="browse" aria-pressed="true">Browse</button>
+    <button type="button" data-job-view="unreviewed" aria-pressed="false">Unreviewed</button>
     <button type="button" data-job-view="shortlist" aria-pressed="false">Shortlist</button>
+    <button type="button" data-job-view="stretch" aria-pressed="false">Stretch</button>
     <button type="button" data-job-view="hidden" aria-pressed="false">Hidden</button>
     <button type="button" id="job-export">Export lists (JSON)</button>
   </nav>
   <p class="job-meta" id="job-storage-note" hidden>Browser storage is unavailable. Changes are kept until this tab closes.</p>
   <div class="job-results-head" id="job-results">
-    <h2 id="job-count" aria-live="polite">575 postings</h2>
+    <h2 id="job-count" aria-live="polite">631 postings</h2>
     <span class="job-meta" id="job-paid"></span>
   </div>
   <nav aria-label="Result pages above postings" class="job-nav">
@@ -179,6 +184,19 @@ h1, h2, h3, p, figure { margin: 0; }
   const records = await unpack("jobs-index");
   for (const [index, job] of records.entries()) {
     job.index = index;
+    job.listingPay = job.pay;
+    const figure = job.researchPay;
+    if (figure && (job.payEvidence === "Exact listing pay found" || job.pay.state === "Missing")) {
+      const periods = {year: ["Annual", 1], day: ["Daily", 220], hour: ["Hourly", 1976]};
+      const unit = periods[figure.period];
+      const {low, high} = figure;
+      if (unit && Number.isFinite(low) && Number.isFinite(high) && high >= low && low > 0) {
+        const mid = (low + high) / 2;
+        job.pay = {state: figure.currency === "AUD" ? "Ranked" : "Check pay", basis: unit[0], low, high, mid,
+          annual: mid * unit[1], annual_low: low * unit[1], researched: true,
+          estimated: job.payEvidence !== "Exact listing pay found", note: job.listingPay.note};
+      }
+    }
     job.search = [job.title, job.employer, job.location, job.board, job.work, job.remotePolicy, job.round, job.payEvidence, ...job.regions, ...job.types, ...job.levels, job.role, ...job.tags].join(" ").toLowerCase();
   }
   const form = root.querySelector("form");
@@ -188,6 +206,8 @@ h1, h2, h3, p, figure { margin: 0; }
   const work = find("job-work");
   const level = find("job-level");
   const role = find("job-role");
+  const webGeo = find("job-web-geo");
+  const webDate = find("job-web-date");
   const round = find("job-round");
   const training = find("job-training");
   const evidence = find("job-evidence");
@@ -220,23 +240,26 @@ h1, h2, h3, p, figure { margin: 0; }
     find("job-storage-note").hidden = false;
   }
   const shortlisted = new Set(Array.isArray(saved.shortlist) ? saved.shortlist : []);
+  const stretch = new Set(Array.isArray(saved.stretch) ? saved.stretch : []);
   const hidden = new Set(Array.isArray(saved.hidden) ? saved.hidden : []);
   if (Number.isFinite(saved.discount)) contractReduction.value = String(saved.discount);
 
   function saveChoices() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify({shortlist: [...shortlisted], hidden: [...hidden], discount: reduction()}));
+      localStorage.setItem(storageKey, JSON.stringify({shortlist: [...shortlisted], stretch: [...stretch], hidden: [...hidden], discount: reduction()}));
       find("job-storage-note").hidden = true;
     } catch {
       find("job-storage-note").hidden = false;
     }
   }
   function inView(job, section) {
+    if (section === "unreviewed") return !shortlisted.has(job.id) && !stretch.has(job.id) && !hidden.has(job.id);
+    if (section === "stretch") return stretch.has(job.id) && !hidden.has(job.id);
     if (section === "hidden") return hidden.has(job.id);
     return !hidden.has(job.id) && (section !== "shortlist" || shortlisted.has(job.id));
   }
   function renderViews() {
-    const names = {browse: "Browse", shortlist: "Shortlist", hidden: "Hidden"};
+    const names = {browse: "Browse", unreviewed: "Unreviewed", shortlist: "Shortlist", stretch: "Stretch", hidden: "Hidden"};
     for (const button of viewNav.querySelectorAll("[data-job-view]")) {
       const section = button.dataset.jobView;
       const count = records.filter(job => inView(job, section)).length;
@@ -255,6 +278,7 @@ h1, h2, h3, p, figure { margin: 0; }
       (!selected.length || selected.some(value => job.levels.includes(value))) &&
       (role.value === "exclude-fde" ? job.role !== "FDE" : role.value === "exclude-related" ? !job.role : !role.value || (role.value === "fde-all" ? Boolean(job.role) : job.role === role.value)) &&
       (!basis.value || job.pay.state === basis.value || job.pay.basis === basis.value) &&
+      (!webGeo.value || job.geo === webGeo.value) && (!webDate.value || job.dateStatus === webDate.value) &&
       (!round.value || job.round === round.value) &&
       (training.value === "skip" ? job.training !== "exclude" :
         training.value === "strict" ? !["exclude", "review"].includes(job.training) :
@@ -265,9 +289,14 @@ h1, h2, h3, p, figure { margin: 0; }
     );
     if (sort.value === "title") return matches.sort((a,b) => a.title.localeCompare(b.title));
     const evidenceOrder = {"Exact listing pay found": 3, "Employer pay evidence": 2, "Company pay history": 2, "Market benchmark only": 1};
-    return matches.sort((a,b) => rankValue(b) - rankValue(a) ||
+    return matches.sort((a,b) => payTier(b) - payTier(a) || rankValue(b) - rankValue(a) ||
       (rankValue(a) < 0 ? (evidenceOrder[b.payEvidence] || 0) - (evidenceOrder[a.payEvidence] || 0) : 0) ||
       a.title.localeCompare(b.title));
+  }
+  function payTier(job) {
+    if (job.pay.state !== "Ranked") return 0;
+    if (!job.pay.estimated) return 3;
+    return job.payEvidence === "Market benchmark only" ? 1 : 2;
   }
   function reduction() {
     const percent = contractReduction.value === "" ? 30 : Number(contractReduction.value);
@@ -292,16 +321,16 @@ h1, h2, h3, p, figure { margin: 0; }
     const chartNode = find("job-chart");
     const basisValue = ["Hourly", "Daily"].includes(basis.value) ? basis.value : "Annual";
     find("job-chart-units").textContent = basisValue === "Hourly" ? "AUD per hour" : basisValue === "Daily" ? "AUD per day" : "AUD per year equivalent";
-    const top = jobs.filter(job => rankValue(job) >= 0).sort((a,b) => rankValue(b) - rankValue(a)).slice(0, 3);
+    const top = jobs.filter(job => rankValue(job) >= 0).sort((a,b) => payTier(b) - payTier(a) || rankValue(b) - rankValue(a)).slice(0, 3);
     if (!top.length) {
       chartNode.innerHTML = '<p class="job-meta">No comparable pay in these results.</p>';
       return;
     }
-    const max = Math.max(1, rankValue(top[0]));
+    const max = Math.max(1, ...top.map(job => rankValue(job)));
     chartNode.innerHTML = top.map(job => {
       const value = rankValue(job);
       return '<div class="job-chart-mark"><div class="job-chart-label"><span>' + escape(job.title) + ' · ' + escape(job.employer) +
-        '</span><b>' + moneyValue(value, basisValue) + '</b></div><div class="job-chart-track" aria-hidden="true"><div class="job-chart-bar" style="width:' +
+        '</span><b class="' + (job.pay.estimated ? 'job-estimate' : '') + '">' + (job.pay.estimated ? 'Est. ' : '') + moneyValue(value, basisValue) + '</b></div><div class="job-chart-track" aria-hidden="true"><div class="job-chart-bar" style="width:' +
         ((value / max) * 100).toFixed(1) + '%"></div></div></div>';
     }).join("");
   }
@@ -312,6 +341,18 @@ h1, h2, h3, p, figure { margin: 0; }
   }
   function payHtml(job) {
     const pay = job.pay;
+    if (pay.researched) {
+      const f = job.researchPay;
+      const nf = new Intl.NumberFormat("en-AU", {maximumFractionDigits: 2});
+      const range = nf.format(pay.low) + (pay.high === pay.low ? "" : "–" + nf.format(pay.high));
+      const currency = f.currency === "AUD" ? "A$" : f.currency ? f.currency + " " : "$";
+      const label = pay.estimated ? "Estimate · " + job.payEvidence : job.payEvidence;
+      const scope = [label, f.level, f.basis, !f.currency && "Currency unconfirmed"].filter(Boolean).join(" · ");
+      const comparison = pay.state === "Ranked" && (pay.basis !== "Annual" || reductionFor(job))
+        ? "<small>Comparison: " + moneyValue((sort.value === "floor" ? pay.annual_low : pay.annual) * (1 - reductionFor(job) / 100), "Annual") + "</small>" : "";
+      return '<div class="job-pay' + (pay.estimated ? ' job-estimate' : '') + '"><strong>' +
+        escape(currency + range + "/" + f.period) + '</strong><small>' + escape(scope) + '</small>' + comparison + '</div>';
+    }
     if (pay.state === "Missing") return '<div class="job-pay job-unranked"><strong>Pay undisclosed</strong><small>' + escape(job.payEvidence) + '</small></div>';
     if (pay.state === "Check pay") return '<div class="job-pay job-unranked job-review"><strong>Pay needs confirmation</strong><small>' + escape(pay.raw) + '</small></div>';
     const basisValue = ["Daily", "Hourly"].includes(basis.value) ? basis.value : "Annual";
@@ -328,6 +369,7 @@ h1, h2, h3, p, figure { margin: 0; }
     const onList = shortlisted.has(job.id);
     return '<div class="job-actions"><button type="button" data-job-id="' + key +
       '" data-job-action="shortlist" aria-pressed="' + onList + '">' + (onList ? "Shortlisted" : "Shortlist") +
+      '</button><button type="button" data-job-id="' + key + '" data-job-action="stretch" aria-pressed="' + stretch.has(job.id) + '">Stretch' +
       '</button><button type="button" data-job-id="' + key + '" data-job-action="hide">' +
       (hidden.has(job.id) ? "Restore" : "Hide") + '</button></div>';
   }
@@ -383,7 +425,7 @@ h1, h2, h3, p, figure { margin: 0; }
         fact(research.label, research.figure) + fact("Industry benchmark", research.market) +
         fact("Comparison", research.comparison) + (links ? "<p><b>Pay sources</b>" + links + "</p>" : "") +
         fact("Employment and duration", [data.employment, data.duration].filter(Boolean).join("\n")) +
-        fact("Work arrangement", data.work) + fact("Eligibility", data.eligibility) +
+        fact("Posting-date evidence", data.date_evidence) + fact("Work arrangement", data.work) + fact("Eligibility", data.eligibility) +
         fact("Closing date", data.closing) + fact("Application route", data.application) +
         '</div><h4>Full job description</h4><div class="job-description-text" role="region" aria-label="Full job description" tabindex="0">' +
         escape(data.description) + '</div>';
@@ -405,7 +447,8 @@ h1, h2, h3, p, figure { margin: 0; }
     const button = event.target.closest("[data-job-action]");
     if (!button) return;
     const {jobId, jobAction} = button.dataset;
-    const set = jobAction === "shortlist" ? shortlisted : hidden;
+    const set = {shortlist: shortlisted, stretch, hide: hidden}[jobAction];
+    if (!set) return;
     if (set.has(jobId)) set.delete(jobId);
     else set.add(jobId);
     saveChoices();
@@ -423,15 +466,18 @@ h1, h2, h3, p, figure { margin: 0; }
         id: job.id, title: job.title, employer: job.employer, url: job.url, board: job.board,
         location: job.location, employment: job.types, levels: job.levels, work_arrangement: job.work,
         remote_policy: job.remotePolicy || null, role_focus: job.role || null,
-        search_round: job.round, tags: job.tags, pay_evidence: job.payEvidence || null,
-        advertised_pay: job.pay.raw || null,
+        web_eligibility: job.geo || null, posting_date_status: job.dateStatus || null, search_round: job.round, tags: job.tags, pay_evidence: job.payEvidence || null,
+        advertised_pay: job.listingPay.raw || (job.pay.researched && !job.pay.estimated ? [job.researchPay.currency, job.pay.low + "–" + job.pay.high, "per", job.researchPay.period].join(" ") : null),
+        researched_pay: job.researchPay || null,
         adjusted_annual_pay_aud: job.pay.state === "Ranked" ? Math.round(job.pay.annual * (1 - reductionFor(job) / 100)) : null,
+        stretch: stretch.has(job.id),
         hidden: hidden.has(job.id),
       };
     }
     const payload = {schema: 1, exported_at: new Date().toISOString(),
       contract_discount_percent: reduction(),
       shortlist: records.filter(job => shortlisted.has(job.id)).map(exportedJob),
+      stretch: records.filter(job => stretch.has(job.id)).map(exportedJob),
       hidden: records.filter(job => hidden.has(job.id)).map(exportedJob),
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"}));
