@@ -15,7 +15,9 @@ export function p(...parts) { return path.join(dataRoot(), ...parts); }
 export function rel(abs) { return path.relative(dataRoot(), abs).split(path.sep).join("/"); }
 
 export class WorkbenchError extends Error {
-  constructor(code, message, details = {}) { super(message); this.code = code; this.details = details; }
+  code: string;
+  details: any;
+  constructor(code: string, message: string, details: any = {}) { super(message); this.code = code; this.details = details; }
 }
 
 export const sleep = (ms) => new Promise(r => setTimeout(r, ms));

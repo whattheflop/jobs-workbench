@@ -1,8 +1,8 @@
 // Structured résumé <-> DOCX in the November one-page layout (Arial, navy headings, right-tab dates).
 import fs from "node:fs";
 import path from "node:path";
-import { readZip, writeZip } from "./zip.mjs";
-import { REPO_ROOT } from "./store.mjs";
+import { readZip, writeZip } from "./zip.ts";
+import { REPO_ROOT } from "./store.ts";
 
 const decode = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, "&");
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

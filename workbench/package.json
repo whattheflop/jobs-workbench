@@ -1,0 +1,14 @@
+{
+  "name": "jobs-workbench",
+  "private": true,
+  "type": "module",
+  "description": "File-first local jobs browser and résumé workbench (TypeScript, run directly by Node >= 22.18 type stripping)",
+  "scripts": {
+    "start": "node server.ts",
+    "cli": "node cli.ts",
+    "import": "node cli.ts import all",
+    "test": "node test/e2e.ts",
+    "typecheck": "npx -y -p typescript@5.9.3 -p @types/node@24.10.1 tsc -p ."
+  },
+  "engines": { "node": ">=22.18" }
+}

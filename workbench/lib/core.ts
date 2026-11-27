@@ -6,8 +6,8 @@ import path from "node:path";
 import {
   p, rel, readJson, writeJson, createExclusive, updateJson, listJson, jsonText, withLock,
   WorkbenchError, nowIso, sha256, hashJson, randomId, slug, actorOf, exists,
-} from "./store.mjs";
-import { normalizeNewJob, boardName, BOARD_PREFIX } from "./normalize.mjs";
+} from "./store.ts";
+import { normalizeNewJob, boardName, BOARD_PREFIX } from "./normalize.ts";
 
 export const STATUSES = ["new", "reviewing", "interested", "drafting", "ready", "used", "on-hold", "rejected"];
 
@@ -58,7 +58,7 @@ export async function addJob(raw, { actor, round } = {}) {
     schema: 1, id, board, listing_id: raw.listing_id ? String(raw.listing_id) : null,
     source: { kind: "agent-import", file: null, round: round || raw.round || "Agent import", added_by: actorOf(actor) },
     normalized: normalizeNewJob(raw, { board, round: round || raw.round || "Agent import" }),
-    normalized_by: "workbench/lib/normalize.mjs",
+    normalized_by: "workbench/lib/normalize.ts",
     detail: { fit: raw.fit_reason || "", employment: raw.employment_type || "", work: raw.work_arrangement || "", eligibility: raw.eligibility || "", closing: raw.closing_date || "", application: typeof raw.application_route === "string" ? raw.application_route : "" },
     description, description_sha256: sha256(description), raw, pay_research: null, role_tags: null,
   };
