@@ -1214,7 +1214,7 @@ function setupApplications() {
     if (t.dataset.appSugg) UI.pending.set("sugg:" + t.dataset.appSugg, { ...(UI.pending.get("sugg:" + t.dataset.appSugg) || {}), value: t.value });
   });
   document.addEventListener("keydown", (e) => {
-    if (UI.tab !== "applications" || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || $("dialog[open]")) return;
+    if (UI.tab !== "applications" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || document.activeElement?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || $("dialog[open]")) return;
     if (e.key === "j") { e.preventDefault(); appStep(1); } else if (e.key === "k") { e.preventDefault(); appStep(-1); }
   });
   root.addEventListener("change", guard(async (e) => {

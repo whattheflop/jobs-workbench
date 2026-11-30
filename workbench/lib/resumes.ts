@@ -8,7 +8,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   p, rel, readJson, writeJson, createExclusive, updateJson, listJson, jsonText, withLock, ensureDir,
-  WorkbenchError, nowIso, sha256, hashJson, randomId, slug, actorOf, exists, profile,
+  WorkbenchError, nowIso, demoMode, sha256, hashJson, randomId, slug, actorOf, exists, profile,
 } from "./store.ts";
 import { buildDocx, resumeLines } from "./docx.ts";
 import { getJob, getJobState, setJobState, createAction, paths as corePaths, listLibrary } from "./core.ts";
@@ -540,11 +540,11 @@ export async function requestTailoring({ job, doc, instructions, actor }: any = 
   const j = await getJob(job);
   if (doc) { const d = await getDoc(doc); if (d.kind === "master") throw new WorkbenchError("bad_request", "Tailoring edits a draft, never the master. Start a job draft first or omit doc."); }
   const target = doc ? { type: "doc", id: doc } : { type: "job", id: j.id };
-  const cli = "node workbench/cli.ts";
+  const cli = "node workbench/cli.ts" + (demoMode() ? " --demo" : "");
   const steps = [
     doc ? `Edit draft ${doc} only (never master or other drafts).` : `Create a draft: ${cli} docs branch --from master --for-job ${j.id} --actor <agent>`,
     `Read the posting: ${cli} jobs get ${j.id}`,
-    `Read evidence: resume-context/BRIEFING.md, resume-context/EVIDENCE.md and ${cli} library list`,
+    `Read skills/resume-bullets/SKILL.md, supplied evidence and ${cli} library list`,
     `Check your ops: ${cli} docs propose <draft> --input ops.json --dry-run (shows diff and metric lint without saving)`,
     `Submit for review: ${cli} docs propose <draft> --input ops.json -m "why" --action <action> --actor <agent> (ops carry expect values)`,
     `Complete: ${cli} actions complete <action> --agent <agent> --input result.json with {"proposal": "<prop-id>", "summary": "..."}. The owner previews the rendered page and accepts or rejects it.`,

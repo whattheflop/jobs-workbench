@@ -297,7 +297,7 @@ export async function seedMaster({ actor }: any = {}) {
     title: "Master résumé (November 2026)",
     reference,
     origin: {
-      text: { file: "resume-context/sources/baseline-page-1.txt", note: "Archived text layer of the one-page reference PDF." },
+      text: { file: path.relative(inputsRoot(), baselineFile()).split(path.sep).join("/"), note: "Archived text layer of the one-page reference PDF." },
       layout: { file: profile().layoutDocx, sha256: sha256(layoutBuf), note: "Editable DOCX layout (Arial, navy headings, right-tab dates); contact line taken from it." },
     },
     message: "Seeded from the reference PDF text in the archived editable layout",

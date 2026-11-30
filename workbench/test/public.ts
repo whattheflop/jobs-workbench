@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -80,13 +80,25 @@ test("clean checkout supports demo and private workspaces without a renderer", {
     const edit = cli("--demo", "docs", "patch", build.doc, "--json",
       JSON.stringify([{ op: "set", field: "headline", value: "Edited example" }]), "--commit");
     assert.equal(edit.committed.doc.working.content.headline, "Edited example");
+    const letter = cli("--demo", "letters", "generate", "--job", "linkedin-demo-api");
+    const paragraph = letter.working.paragraphs[0];
+    const ops = JSON.stringify([{ op: "set", id: paragraph.id, expect: paragraph.text, text: "Reviewed opening." }]);
+    const goodPatch = cli("--demo", "letters", "patch", letter.id, "--expect-rev", String(letter.rev), "--json", ops);
+    assert.equal(goodPatch.letter.working.paragraphs[0].text, "Reviewed opening.");
+    const stale = spawnSync(process.execPath, [
+      workspace("workbench/cli.ts"), "--demo", "letters", "patch", letter.id,
+      "--expect-rev", String(letter.rev), "--json", JSON.stringify([{ op: "header", field: "date", value: "Stale edit" }]),
+    ], { env, encoding: "utf8" });
+    assert.equal(stale.status, 3, stale.stdout);
+    const request = cli("--demo", "letters", "request", letter.id, "--instructions", "Review the opening.");
+    assert.match(request.instructions, /skills\/cover-letter\/SKILL.md/);
     assert.equal((await fsp.readdir(tmp)).includes("local"), false);
     await stop();
 
     const reopened = await start(true);
     data = await reopened("/api/bootstrap");
     assert.equal(data.docs.length, 3);
-    assert.equal(data.actions.length, 1);
+    assert.equal(data.actions.length, 2);
     assert.equal((await reopened("/api/docs/" + build.doc)).working.content.headline, "Edited example");
     await stop();
 
@@ -99,6 +111,21 @@ test("clean checkout supports demo and private workspaces without a renderer", {
     assert.equal((await local("/api/jobs/seek-demo-platform/resume")).revision, "master@r1");
     cli("import", "library", workspace("demo/library.json"));
     assert.equal((await local("/api/library")).variants.length, 5);
+
+    const reports = path.join(tmp, "board-reports");
+    await fsp.mkdir(reports);
+    const saveReport = (name, report) => fsp.writeFile(path.join(reports, name), JSON.stringify(report));
+    await Promise.all([
+      saveReport("seek.json", { board: "SEEK", jobs: [{ listing_id: "fixture-1", title: "Service Engineer" }] }),
+      saveReport("indeed.json", { board: "Indeed", jobs: [{ listing_id: "fixture-1", title: "Design Engineer" }] }),
+      saveReport("pay-research-seek.json", { jobs: [{ listing_id: "fixture-1", evidence_tier: "employer" }] }),
+      saveReport("pay-research-indeed.json", { jobs: [{ listing_id: "fixture-1", evidence_tier: "market_benchmark" }] }),
+      saveReport("pay-research-unqualified.json", { jobs: [{ listing_id: "fixture-1", evidence_tier: "unknown" }] }),
+    ]);
+    const result = cli("import", "report-dir", reports);
+    assert.equal(result.pay_issues.length, 1);
+    assert.equal((await local("/api/jobs/seek-fixture-1")).pay_research.record.evidence_tier, "employer");
+    assert.equal((await local("/api/jobs/indeed-fixture-1")).pay_research.record.evidence_tier, "market_benchmark");
   } finally {
     await stop();
     await fsp.rm(tmp, { recursive: true, force: true });

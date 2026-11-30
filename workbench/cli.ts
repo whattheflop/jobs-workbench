@@ -18,7 +18,7 @@ import all | reports [directory] | library [file.json] | ranking [file.md]
        jobs <file.json> [--board B] [--round R]   (array or {board, jobs:[...]}) | report-dir <dir> [--round R]
 tailor build --job ID [--rebuild] | tailor shortlist [--rebuild]   assemble job résumés from the library (explicit; assigns only unassigned jobs)
 tailor fit --job ID [--ref REF]                                    the posting's requirement themes and what a résumé covers
-letters generate --job ID [--ref REF] | get ID | list | text ID | patch ID --json OPS | commit ID -m MSG | restore ID --version N | render ID | export ID [--formats pdf,docx] | request ID --instructions TEXT [--paragraph PID]
+letters generate --job ID [--ref REF] | get ID | list | text ID | patch ID --input OPS [--expect-rev N] | commit ID -m MSG | restore ID --version N | render ID | export ID [--formats pdf,docx] | request ID --instructions TEXT [--paragraph PID]
 backup [--out DIR]                              zip of data/ without the render cache
 jobs list [--status S] [--shortlisted] [--hidden] [--q TEXT] [--limit N] | get <id> | add --input job.json
      state <id> [--shortlisted true|false] [--stretch true|false] [--hidden true|false] [--status S] [--expect-rev N]
@@ -169,7 +169,7 @@ async function main() {
       if (cmd === "get") return letters.getLetter(need(a1, "letter id"));
       if (cmd === "list") return (await letters.listLetters()).map((l: any) => ({ id: l.id, job: l.job, employer: l.employer, title: l.title, versions: l.versions.length, rev: l.rev }));
       if (cmd === "text") return { text: letters.letterText(await letters.getLetter(need(a1, "letter id"))) };
-      if (cmd === "patch") return letters.patchLetter(need(a1, "letter id"), body(flags), { actor, expectRev: flags["expect-rev"] });
+      if (cmd === "patch") return letters.patchLetter(need(a1, "letter id"), body(flags), { actor, expectRev });
       if (cmd === "commit") return letters.commitLetter(need(a1, "letter id"), { actor, message: flags.m || flags.message });
       if (cmd === "restore") return letters.restoreLetter(need(a1, "letter id"), Number(need(flags.version, "--version")), { actor });
       if (cmd === "render") return letters.renderLetter(need(a1, "letter id"));

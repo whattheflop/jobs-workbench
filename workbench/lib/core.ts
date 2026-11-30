@@ -358,8 +358,9 @@ export async function importJobsBatch(payload, { actor, round, board, payResearc
   const out: any = { total: list.length, created: 0, updated: 0, unchanged: 0, skipped_report: 0, errors: [] as any[], possible_duplicates: [] as any[], ids: [] as string[] };
   for (const [i, raw] of list.entries()) {
     try {
-      const pr = payResearch?.get?.(String(raw.listing_id)) || null;
-      const r = await addJob(b && !raw.board ? { ...raw, board: b } : raw, { actor, round, payResearch: pr, all, force });
+      const job = b && !raw?.board && !raw?.source_board ? { ...raw, board: b } : raw;
+      const pr = payResearch?.get(payResearchKey(job?.board || job?.source_board, job?.listing_id)) || null;
+      const r = await addJob(job, { actor, round, payResearch: pr, all, force });
       if ((r as any).note) out.skipped_report = (out.skipped_report || 0) + 1;
       out.ids.push(r.id);
       if (r.created) out.created++; else if (r.changed) out.updated++; else out.unchanged++;
@@ -370,13 +371,33 @@ export async function importJobsBatch(payload, { actor, round, board, payResearc
   return out;
 }
 
-/** Import every board file in a report directory (files with a jobs array, except pay-research files, which are attached by listing id). */
+const payResearchKey = (board, listingId) => JSON.stringify([boardName(board).toLowerCase(), String(listingId)]);
+
+/** Import board reports and attach only pay evidence with an unambiguous board and listing ID. */
 export async function importReportDir(dir, { actor, round }: any = {}) {
   const files = (await fsp.readdir(dir)).filter(f => f.endsWith(".json")).sort();
   const pay = new Map();
+  const ambiguous = new Set<string>();
+  const payIssues = [];
   for (const f of files.filter(f => f.startsWith("pay-research"))) {
     const d = JSON.parse(await fsp.readFile(path.join(dir, f), "utf8"));
-    for (const r of d.jobs || []) pay.set(String(r.listing_id), { file: path.join(dir, f), record: r });
+    const suffix = f.match(/^pay-research-(seek|linkedin|indeed)\.json$/i)?.[1];
+    for (const r of d.jobs || []) {
+      const board = r?.board || r?.source_board || d.board || suffix;
+      if (!board || r?.listing_id == null || r.listing_id === "") {
+        payIssues.push({ file: f, listing_id: r?.listing_id ?? null, reason: "Missing board or listing ID" });
+        continue;
+      }
+      const key = payResearchKey(board, r.listing_id);
+      if (ambiguous.has(key)) continue;
+      if (pay.has(key)) {
+        pay.delete(key);
+        ambiguous.add(key);
+        payIssues.push({ file: f, board: boardName(board), listing_id: r.listing_id, reason: "Multiple pay research records" });
+      } else {
+        pay.set(key, { file: path.join(dir, f), record: r });
+      }
+    }
   }
   const results: any = {};
   for (const f of files.filter(f => !f.startsWith("pay-research"))) {
@@ -385,7 +406,7 @@ export async function importReportDir(dir, { actor, round }: any = {}) {
     results[f] = await importJobsBatch(d, { actor, round: round || `${path.basename(dir)} ${f.replace(/\.json$/, "")}`, payResearch: pay });
     delete results[f].ids;
   }
-  return { dir, files: results };
+  return { dir, files: results, pay_issues: payIssues };
 }
 
 /** Zip of the authoritative files (render cache excluded) for backup. */

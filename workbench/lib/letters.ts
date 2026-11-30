@@ -7,7 +7,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { profile, p, rel, readJson, updateJson, listJson, jsonText, withLock, ensureDir, WorkbenchError, nowIso, sha256, hashJson, randomId, slug, actorOf, writeJson } from "./store.ts";
+import { profile, p, rel, readJson, updateJson, listJson, jsonText, withLock, ensureDir, WorkbenchError, nowIso, demoMode, sha256, hashJson, randomId, slug, actorOf, writeJson } from "./store.ts";
 import { buildLetterDocx } from "./docx.ts";
 import { getJob, getJobState, createAction } from "./core.ts";
 import { resolveRef, resolveJobResume, WORDCRAFT, wordcraftVersion } from "./resumes.ts";
@@ -212,7 +212,10 @@ export function letterText(L: any) {
 // ---------- render & export ----------
 const letterDoc = (L: any) => ({ name: L.header.name, contact: L.header.contact, date: L.date, recipient: L.header.recipient, paragraphs: L.working.paragraphs });
 export async function renderLetter(id: string) {
-  const L = await getLetter(id);
+  return renderLetterSnapshot(await getLetter(id));
+}
+
+async function renderLetterSnapshot(L: any) {
   const doc = letterDoc(L);
   const sha = hashJson({ kind: "letter", doc: { ...doc, paragraphs: strip(doc.paragraphs) } });
   const dir = p("renders", "cl-" + sha.slice(0, 21));
@@ -244,7 +247,9 @@ export async function exportLetter(id: string, { formats = ["pdf"], actor }: any
   const L = await getLetter(id);
   const open = L.working.paragraphs.filter((x: any) => x.needs_input);
   if (open.length) throw new WorkbenchError("bad_request", "Fill in the marked paragraph first (the [Why …] placeholder), or delete it.", { paragraphs: open.map((x: any) => x.id) });
-  const m = await renderLetter(id);
+  const m = await renderLetterSnapshot(L);
+  const head = L.versions.at(-1);
+  const savedVersion = head?.sha === contentSha(L) ? head.n : null;
   const eid = `exp-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomId(2)}`;
   const dir = p("exports", eid); ensureDir(dir);
   const emp = String(L.employer).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -256,7 +261,7 @@ export async function exportLetter(id: string, { formats = ["pdf"], actor }: any
     files.push({ format: f, file: name, sha256: sha256(await fsp.readFile(path.join(dir, name))) });
   }
   const job = await getJob(L.job);
-  const record = { id: eid, kind: "cover-letter", letter: id, version: L.versions.length, ref: `${id}@v${L.versions.length}`, content_sha256: m.content_sha256, render_dir: m.dir, page_count: m.page_count, files,
+  const record = { id: eid, kind: "cover-letter", letter: id, version: savedVersion, ref: id + (savedVersion === null ? "@working" : "@v" + savedVersion), content_sha256: m.content_sha256, render_dir: m.dir, page_count: m.page_count, files,
     jobs: [{ id: job.id, description_sha256: job.description_sha256 }], created_at: nowIso(), created_by: actorOf(actor), note: "Local export only. Nothing was uploaded or submitted." };
   await writeJson(path.join(dir, "manifest.json"), record);
   return record;
@@ -265,14 +270,14 @@ export async function exportLetter(id: string, { formats = ["pdf"], actor }: any
 /** Queue an agent rewrite. The agent edits through `letters patch` (expect values) and commits with a message. */
 export async function requestLetterRewrite(id: string, { instructions, paragraph, actor }: any = {}) {
   const L = await getLetter(id);
-  const cli = "node workbench/cli.ts";
+  const cli = "node workbench/cli.ts" + (demoMode() ? " --demo" : "");
   const para = paragraph ? L.working.paragraphs.find((x: any) => x.id === paragraph) : null;
   return createAction({
     type: "write-cover-letter", title: `Cover letter for ${L.employer} – ${L.title}`, target: { type: "letter", id }, inputs: { letter: id, job: L.job, paragraph: paragraph || null }, priority: 3, actor,
     instructions: [
       (para ? `Paragraph ${para.id} (currently: "${para.text}"):\n` : "") + (instructions || "Improve this cover letter for the posting."),
       "",
-      "Rules: use only facts from the assigned résumé and resume-context/EVIDENCE.md; never invent metrics, employers or motivations. Keep it to one page (≈250–350 words). Australian English. Leave any [Why …] placeholder unless the owner provides a reason.",
+      "Read skills/cover-letter/SKILL.md and use the posting, the intended résumé revision, and evidence supplied for this task. Keep it to one page and use roughly 120–170 body words unless the employer asks otherwise. Match the applicant’s voice and preferred spelling. Flag unsupported metrics, employers, motivation, or logistics.",
       `1. Read: ${cli} letters get ${id}  and  ${cli} jobs get ${L.job}`,
       `2. Edit: ${cli} letters patch ${id} --json '[{"op":"set","id":"<paragraph id>","text":"…","expect":"<current text>"}]' --actor <agent>`,
       `3. Save a version: ${cli} letters commit ${id} -m "what changed and why" --actor <agent>`,
