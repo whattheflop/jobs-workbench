@@ -1,0 +1,16 @@
+# This repository is intended to be public. Personal data never goes into git:
+# the workbench reads and writes it locally (see workbench/README.md, "Private data").
+/data/
+/data-backups/
+/resume-context/
+/resume-drafts/
+/applications/
+/reports/
+/.claude/
+*.zip
+
+# Generated and local-only
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
