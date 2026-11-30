@@ -11,7 +11,7 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 
 const S = {
   jobs: new Map(), jobState: new Map(), notes: new Map(), actions: new Map(), docs: new Map(), revisions: new Map(), proposals: new Map(),
-  variants: new Map(), experiences: new Map(), presets: new Map(), usage: new Map(), exports: new Map(),
+  variants: new Map(), experiences: new Map(), presets: new Map(), usage: new Map(), exports: new Map(), letters: new Map(),
   settings: { contract_discount_percent: 30 }, problems: new Map(), statuses: [], libraryMeta: {},
   epoch: null, seq: 0, log: [],
 };
@@ -47,7 +47,7 @@ function withPay(job) {
   }
   return job;
 }
-const KIND = { job: "jobs", jobState: "jobState", note: "notes", action: "actions", doc: "docs", revision: "revisions", proposal: "proposals", variant: "variants", experience: "experiences", preset: "presets", usage: "usage", export: "exports" };
+const KIND = { job: "jobs", jobState: "jobState", note: "notes", action: "actions", doc: "docs", revision: "revisions", proposal: "proposals", variant: "variants", experience: "experiences", preset: "presets", usage: "usage", export: "exports", letter: "letters" };
 function loadBootstrap(b) {
   for (const k of Object.values(KIND)) S[k].clear();
   for (const j of b.jobs) S.jobs.set(j.id, withPay(j));
@@ -62,6 +62,7 @@ function loadBootstrap(b) {
   for (const x of b.presets) S.presets.set(x.id, x);
   for (const x of b.usage) S.usage.set(x.id, x);
   for (const x of b.exports) S.exports.set(x.id, x);
+  for (const x of b.letters || []) S.letters.set(x.id, x);
   S.settings = b.settings; S.libraryMeta = b.libraryMeta; S.statuses = b.statuses;
   S.problems = new Map(b.problems.map(p => [p.path, p]));
   S.epoch = b.epoch; S.seq = b.seq;
@@ -116,7 +117,7 @@ function renderAll(kinds) {
   if (UI.tab === "resumes" && (all || ["doc", "revision", "note", "variant", "experience", "job", "usage", "export", "action", "proposal", "jobState", "preset"].some(k => kinds.has(k)))) renderResumes();
   if (UI.tab === "library" && (all || ["variant", "experience", "preset", "doc"].some(k => kinds.has(k)))) renderLibrary();
   if (UI.tab === "queue" && (all || kinds.has("action"))) renderQueue();
-  if (UI.tab === "applications" && (all || ["job", "jobState", "doc", "revision", "note", "usage", "export", "proposal", "action", "variant", "experience", "preset"].some(k => kinds.has(k)))) renderApplications();
+  if (UI.tab === "applications" && (all || ["job", "jobState", "doc", "revision", "note", "usage", "export", "proposal", "action", "variant", "experience", "preset", "letter"].some(k => kinds.has(k)))) renderApplications();
   if (UI.tab === "activity") renderActivity();
 }
 function renderProblems() {
@@ -1061,6 +1062,7 @@ function appHeadHtml(r, rows) {
   const { j, st, doc } = r;
   const shown = appShown(rows); const i = shown.indexOf(r);
   return `<div class="apps-head-title"><h2>${esc(j.title)}</h2><span class="meta">${esc(j.employer)} · ${esc(j.location)}${j.posted ? " · " + esc(j.posted) : ""}</span></div>
+    <nav class="seg kind-seg" aria-label="Document">${[["resume", "Résumé"], ["letter", "Cover letter" + (letterFor(j.id) ? "" : " +")]].map(([k, l]) => `<button type="button" data-app-kind="${k}" aria-pressed="${(UI.appKind || "resume") === k}">${l}</button>`).join("")}</nav>
     <span class="spacer"></span>${STAGE_PILL[r.stage]}
     <label class="status-pick">Status <select class="compact" data-key="app-status" data-app-status="${esc(j.id)}">${S.statuses.map(x => `<option${x === st.status ? " selected" : ""}>${x}</option>`).join("")}</select></label>
     ${doc && !r.reviewed ? `<button type="button" class="small primary" data-app-act="approve" title="Record that you reviewed ${esc(doc.head_revision)}">Approve</button>` : ""}
@@ -1186,11 +1188,11 @@ function renderApplications() {
   const resEl = root.querySelector("[data-app-res]");
   if (resEl.dataset.job !== r.j.id) { resEl.dataset.job = r.j.id; resEl._h = null; }
   const typing = document.activeElement?.isContentEditable && resEl.contains(document.activeElement);
-  if (!typing && setPane(resEl, appResumeHtml(r)) && POP.el && !POP.el.hidden) {
-    const t = POP.key && $(`[data-docview] [data-pop="${CSS.escape(POP.key)}"]`);
+  if (!typing && setPane(resEl, UI.appKind === "letter" ? appLetterHtml(r) : appResumeHtml(r)) && POP.el && !POP.el.hidden) {
+    const t = POP.key && !POP.key.startsWith("letter:") && $(`[data-docview] [data-pop="${CSS.escape(POP.key)}"]`);
     if (t && POP.pinned) showPop(t, true); else hidePop();
   }
-  if (UI.focusAfter && !typing) { const spec = UI.focusAfter; UI.focusAfter = null; focusDocField(spec); }
+  if (UI.focusAfter && !typing) { const spec = UI.focusAfter; UI.focusAfter = null; if (spec.startsWith("lp|")) focusLetterField(spec); else focusDocField(spec); }
   const side = root.querySelector("[data-app-side] [aria-current=true]");
   if (side && UI.appScrollSide) { UI.appScrollSide = false; side.scrollIntoView({ block: "nearest" }); }
 }
@@ -1220,7 +1222,7 @@ function appStep(delta) {
 }
 function setupApplications() {
   const root = $("#applications");
-  UI.appJob = lsGet("wb.appJob", null); UI.appMode = lsGet("wb.appMode2", "doc");
+  UI.appJob = lsGet("wb.appJob", null); UI.appMode = lsGet("wb.appMode2", "doc"); UI.appKind = lsGet("wb.appKind", "resume");
   root.addEventListener("input", (e) => {
     const t = e.target;
     if (t.dataset.appQ !== undefined) { UI.appQuery = t.value; renderApplications(); }
@@ -1376,7 +1378,8 @@ function appDocHtml(doc, r) {
   const fitNote = !rr ? '<span class="meta">checking page fit…</span>' : rr.content_sha256 !== doc.working.content_sha256 ? '<span class="meta">re-checking page fit…</span>' : rr.one_page ? '<span class="pill ok">fits one page</span>' : `<span class="pill warn">runs to ${rr.page_count} pages</span>`;
   const props = marks.list.length ? `<div class="dv-props">${marks.list.map(p => `<div class="dv-prop" data-prop-card="${esc(p.id)}"><div><b>${esc(p.author)}</b> suggests: ${esc(p.message || "(no message)")} <span class="meta">${p.ops.length} change${p.ops.length > 1 ? "s" : ""} · ${new Date(p.created_at).toLocaleString("en-AU")}</span></div>
       <div class="row"><button type="button" class="small" data-prop="preview" data-id="${esc(p.id)}">Preview page</button><button type="button" class="small primary" data-prop="accept" data-id="${esc(p.id)}">Accept</button><button type="button" class="small" data-prop="accept-commit" data-id="${esc(p.id)}">Accept &amp; commit</button><button type="button" class="small danger" data-prop="reject" data-id="${esc(p.id)}">Reject</button></div></div>`).join("")}</div>` : "";
-  return `<div class="dv-bar">${fitNote}${conflicts ? `<span class="pill warn">${conflicts} edit conflict(s): <a href="#" data-app-mode="edit">resolve in Fields</a></span>` : ""}<span class="spacer"></span>
+  const fit = fitFor(r.j.id, doc);
+  return `${coverageHtml(fit)}<div class="dv-bar">${fitNote}${conflicts ? `<span class="pill warn">${conflicts} edit conflict(s): <a href="#" data-app-mode="edit">resolve in Fields</a></span>` : ""}<span class="spacer"></span>
       <span class="meta dv-legend"><span class="dv-key proposed">proposed wording</span><span class="dv-key edited">edited</span> Hover a bullet for reasons &amp; alternatives · click text to edit · Enter adds a bullet</span></div>
     ${props}
     <div class="dv-paper" data-docview="${esc(doc.id)}">
@@ -1400,7 +1403,7 @@ function popEl() {
   el.addEventListener("click", guard(popClick));
   return el;
 }
-function hidePop() { if (!POP.el) return; POP.el.hidden = true; POP.key = null; POP.pinned = false; unghost(); highlightAd([]); $$(".dv-b.hot").forEach(x => x.classList.remove("hot")); }
+function hidePop() { if (!POP.el) return; POP.el.hidden = true; POP.key = null; POP.pinned = false; unghost(); highlightAd([]); $$(".dv-b.hot, .cl-p.hot").forEach(x => x.classList.remove("hot")); }
 function bulletInfo(doc, id) {
   const f = findBullet(doc.working.content, id); if (!f) return null;
   const [expId, achId] = (f.b.achievement || "").split("/");
@@ -1414,23 +1417,28 @@ function popBulletHtml(doc, id, r) {
   const { b, v, exp, ach } = info;
   const choice = (doc.generation?.choices || []).flatMap(s => s.bullets || []).find(x => x.variant === b.variant);
   const mine = ctx ? scoreVariantFor({ text: b.text, ranking: v?.ranking }, ctx) : { hits: [], fits: [], score: 0 };
+  const fit = fitFor(r.j.id, doc);
+  const tl = (id) => fit?.themes.find(t => t.id === id)?.short || id;
+  const vfit = (x) => fit?.variants?.[x.id];
+  const myThemes = (fit?.coverage?.bullets?.[b.id] || []).filter(t => fit.themes.some(x => x.id === t));
   const used = new Set(); for (const s of doc.working.content.sections) for (const e of s.entries || []) for (const x of [...e.bullets, ...(e.roles || []).flatMap(ro => ro.bullets)]) if (x.achievement) used.add(x.achievement);
   const altsSame = exp && info.achId ? [...S.variants.values()].filter(x => x.experience === exp.id && x.achievement === info.achId && x.status !== "retired" && x.text !== b.text) : [];
   const others = exp ? exp.achievements.filter(a => !used.has(exp.id + "/" + a.id)).map(a => {
     const vs = [...S.variants.values()].filter(x => x.experience === exp.id && x.achievement === a.id && x.status !== "retired");
     const best = vs.map(x => ({ x, s: ctx ? scoreVariantFor(x, ctx) : { score: 0, fits: [], hits: [] } })).sort((p, q) => q.s.score - p.s.score)[0];
     return best ? { a, ...best } : null;
-  }).filter(Boolean).sort((p, q) => q.s.score - p.s.score).slice(0, 5) : [];
+  }).filter(Boolean).sort((p, q) => ((fit?.variants?.[q.x.id]?.relevance || 0) - (fit?.variants?.[p.x.id]?.relevance || 0)) || q.s.score - p.s.score).slice(0, 5) : [];
   const altRow = (x, mode) => { const s = ctx ? scoreVariantFor(x, ctx) : { score: 0, fits: [], hits: [] };
     const pick = esc(JSON.stringify({ text: x.text, variant: x.id, achievement: x.experience + "/" + x.achievement }));
     return `<div class="dv-alt" data-ghost="bullet|${esc(b.id)}" data-ghost-text="${esc(x.text)}">
       <div>${esc(x.text)}</div>
-      <div class="row">${rankBadge(x)}<span class="pill ${x.status === "curated" ? "ok" : "warn"}">${esc(x.status)}</span>${s.fits.length ? `<span class="meta">fits ${esc(s.fits.map(l => LANE_LABEL[l]).join(", "))}</span>` : ""}<span class="meta">match ${s.score}${s.hits.length ? " · " + esc(s.hits.slice(0, 6).join(", ")) : ""}</span>
+      <div class="row">${(vfit(x)?.themes || []).map(t => `<span class="pill theme covered">${esc(tl(t))}</span>`).join("")}${rankBadge(x)}<span class="pill ${x.status === "curated" ? "ok" : "warn"}">${esc(x.status)}</span>${s.fits.length ? `<span class="meta">fits ${esc(s.fits.map(l => LANE_LABEL[l]).join(", "))}</span>` : ""}<span class="meta">match ${s.score}${s.hits.length ? " · " + esc(s.hits.slice(0, 6).join(", ")) : ""}</span>
       <span class="spacer"></span><button type="button" class="small" data-pa="preview" data-pick="${pick}" data-mode="${mode}">Page preview</button><button type="button" class="small primary" data-pa="use" data-pick="${pick}" data-mode="${mode}">${mode === "add" ? "Add below" : "Use"}</button>${mode === "replace-other" ? `<button type="button" class="small" data-pa="use" data-pick="${pick}" data-mode="add">Add below</button>` : ""}</div></div>`; };
   const wordings = (ach?.draft_wordings || []).filter(w => w.text !== b.text);
   const issues = lintCache.sha === doc.working.content_sha256 ? lintCache.issues.filter(i => i.key.endsWith("/" + b.id)) : [];
   return `<div class="dv-pop-head"><b>Why this bullet</b><span class="spacer"></span>${POP.pinned ? "" : '<span class="meta">click ⋮ to pin</span>'}<button type="button" class="small" data-pa="close" title="Close (Esc)">✕</button></div>
     <div class="row">${v ? rankBadge(v) : '<span class="pill">not from the library</span>'}${v ? `<span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}${v.status === "proposed" ? " · not yet curated" : ""}</span>` : ""}${v && v.text !== b.text ? '<span class="pill warn">edited from library wording</span>' : ""}</div>
+    ${fit ? (myThemes.length ? `<p>Answers from the ad: ${myThemes.map(t => `<span class="pill theme covered">${esc(tl(t))}</span>`).join(" ")}</p>` : `<p class="lint">Doesn't answer any of the ad's requirements — consider a wording below.</p>`) : ""}
     <p>${choice ? `Picked by library assembly with match <b>${choice.score}</b> (rank #${choice.rank}${choice.fit?.length ? `, fits ${esc(choice.fit.map(l => LANE_LABEL[l] || l).join(", "))}` : ""}).` : `Match for this job: <b>${mine.score}</b>${mine.fits.length ? `, fits ${esc(mine.fits.map(l => LANE_LABEL[l]).join(", "))}` : ""}.`}
       ${mine.hits.length ? `Shares <b>${mine.hits.length}</b> term${mine.hits.length > 1 ? "s" : ""} with the ad (highlighted on the left): ${mine.hits.map(h => `<mark>${esc(h)}</mark>`).join(" ")}` : "Shares no distinctive terms with the ad."}</p>
     ${v?.ranking?.assessment ? `<p class="dv-assess"><b>Ranking note.</b> ${esc(v.ranking.assessment)}</p>` : ""}
@@ -1531,6 +1539,13 @@ function setupDocView() {
     const pc = e.target.closest("[data-prop-card]");
     $$("[data-sugg-prop].flash").forEach(x => x.classList.remove("flash"));
     if (pc) $$(`[data-sugg-prop="${CSS.escape(pc.dataset.propCard)}"]`).forEach(x => x.classList.add("flash"));
+    const chip = e.target.closest("[data-cov]");
+    $$(".dv-b.covhot").forEach(x => x.classList.remove("covhot"));
+    if (chip) {
+      const r = appSel(); const fit = r?.doc && fitFor(r.j.id, r.doc); const th = fit?.coverage?.themes.find(t => t.id === chip.dataset.cov);
+      if (th) { th.covered_by.forEach(id => $(`[data-docview] [data-pop="bullet:${CSS.escape(id)}"]`)?.classList.add("covhot")); highlightAd(th.terms || []); }
+      return;
+    } else if (e.target.closest(".cov") === null && $$("[data-app-ad] mark.dv-hit").length && !POP.key) highlightAd([]);
     const t = e.target.closest("[data-docview] [data-pop]"); if (!t || POP.pinned) return;
     if (document.activeElement?.isContentEditable && document.activeElement.closest("[data-docview]")) return; // don't cover text being typed
     clearTimeout(POP.hideT);
@@ -1589,6 +1604,234 @@ function focusDocField(spec) {
   return true;
 }
 
+// ======================= FIT (requirement coverage) =======================
+// Server-computed (lib/fit.ts via /api/fit): the ad's weighted themes, what the working résumé covers
+// per bullet, and each library variant's themes/relevance. Cached per job + content hash.
+UI.fit = new Map();
+function fitFor(jobId, doc) {
+  const key = jobId + "|" + doc.working.content_sha256;
+  const c = UI.fit.get(key);
+  if (c && c !== "loading") return c;
+  if (!c) {
+    UI.fit.set(key, "loading");
+    api("GET", `/api/fit?job=${encodeURIComponent(jobId)}&ref=${encodeURIComponent(doc.id + "@working")}`)
+      .then(r => { UI.fit.set(key, r); if (UI.tab === "applications") renderApplications(); })
+      .catch(() => UI.fit.delete(key));
+  }
+  // while loading, reuse the latest report for this job so the strip doesn't flicker
+  return [...UI.fit.entries()].reverse().find(([k, v]) => k.startsWith(jobId + "|") && v !== "loading")?.[1] || null;
+}
+const themeChip = (t, extra = "") => `<span class="pill theme ${esc(t.status || "")}" ${extra}>${esc(t.short || t.label)}</span>`;
+function coverageHtml(fit) {
+  if (!fit?.coverage) return '<span class="meta">checking requirement coverage…</span>';
+  const ts = fit.coverage.themes.filter(t => t.weight >= 0.15);
+  return `<div class="cov" aria-label="What the ad asks for">${ts.map(t => `<span class="cov-chip ${esc(t.status)}" data-cov="${esc(t.id)}" style="--w:${Math.max(0.35, t.weight)}"
+      title="${esc(t.label)} · ad weight ${t.weight}${t.in_title ? " (in the title)" : ""} · ad says: ${esc((t.terms || []).join(", "))}\n${t.status === "covered" ? `Covered by ${t.covered_by.length} bullet(s)` : t.status === "skills-only" ? "Only in Skills — no bullet shows it" : "Not shown anywhere on the page"}">
+      ${t.status === "covered" ? "✓" : t.status === "skills-only" ? "◐" : "⚠"} ${esc(t.short || t.label)}${t.status === "covered" ? ` <b>${t.covered_by.length}</b>` : ""}</span>`).join("")}</div>`;
+}
+
+// ======================= COVER LETTERS =======================
+const letterFor = (jobId) => [...S.letters.values()].find(l => l.job === jobId) || null;
+const letterDirty = (L) => L && L.versions.length && L.versions[L.versions.length - 1].paragraphs.map(p => p.text).join("\u0001") !== L.working.paragraphs.map(p => p.text).join("\u0001");
+UI.letterRender = new Map();
+function ensureLetterRender(L) {
+  const key = L.id + "|" + L.rev; const c = UI.letterRender.get(L.id);
+  if (c && (c.key === key || c.loading === key)) return;
+  UI.letterRender.set(L.id, { ...(c || {}), loading: key });
+  clearTimeout(ensureLetterRender.t);
+  ensureLetterRender.t = setTimeout(async () => {
+    try { const r = await api("POST", `/api/letters/${L.id}/render`); UI.letterRender.set(L.id, { key, r }); }
+    catch (e) { UI.letterRender.set(L.id, { key, error: e.message }); }
+    if (UI.tab === "applications") renderApplications();
+  }, c ? 600 : 0);
+}
+function appLetterHtml(r) {
+  const { j } = r;
+  const L = letterFor(j.id);
+  if (!L) return `<div class="apps-pane-body"><h3>Cover letter</h3><p class="meta">Drafts a letter from your assigned résumé's own bullets and the ad's requirements: an opening that names what the role focuses on, two paragraphs of evidence chosen to cover different requirements, and a closing. Nothing is invented; the "why this company" paragraph is left for you (it's marked until you write it).</p>
+    <div class="row"><button type="button" class="primary" data-letter-act="generate">Generate cover letter</button></div></div>`;
+  const mode = UI.letterMode || "doc";
+  const dirty = letterDirty(L);
+  const open = L.working.paragraphs.filter(p => p.needs_input).length;
+  const rr = UI.letterRender.get(L.id); const pr = rr?.key === L.id + "|" + L.rev ? rr.r : null;
+  const words = L.working.paragraphs.map(p => p.text).join(" ").split(/\s+/).filter(Boolean).length;
+  const head = `<div class="apps-res-head">
+    <div class="row"><b>Cover letter</b><code>v${L.versions.length}${dirty ? "+" : ""}</code><span class="meta">${words} words</span>
+      ${pr ? (pr.one_page ? '<span class="pill ok">fits one page</span>' : `<span class="pill warn">${pr.page_count} pages</span>`) : '<span class="meta">checking page fit…</span>'}
+      ${open ? `<span class="pill warn">${open} paragraph${open > 1 ? "s" : ""} for you to write</span>` : ""}${dirty ? '<span class="pill warn">unsaved version</span>' : ""}
+      <span class="meta">from <code>${esc(L.generation?.resume_ref || "")}</code></span></div>
+    <div class="row"><nav class="seg" aria-label="Letter view">${[["doc", "Document"], ["page", "PDF page"], ["versions", `Versions (${L.versions.length})`]].map(([k, l]) => `<button type="button" class="small" data-letter-mode="${k}" aria-pressed="${mode === k}">${l}</button>`).join("")}</nav>
+      <span class="spacer"></span>
+      <button type="button" class="small primary" data-letter-act="pdf" ${open ? 'disabled title="Write the marked paragraph first"' : ""}>PDF</button><button type="button" class="small" data-letter-act="docx" ${open ? "disabled" : ""}>DOCX</button><button type="button" class="small" data-letter-act="text">Copy text</button>
+      <button type="button" class="small" data-letter-act="regenerate" title="Draft again from the current résumé and ad; your current text is kept as a version">Regenerate</button></div>
+    ${dirty ? `<div class="row commit-bar"><input class="compact grow" data-key="letter-msg" data-letter-msg placeholder="Version note (e.g. Wrote the why paragraph)"><button type="button" class="small primary" data-letter-act="commit">Save version</button></div>` : ""}
+  </div>`;
+  let body;
+  if (mode === "page") {
+    ensureLetterRender(L);
+    body = pr ? `<p class="meta">${pr.page_count} page${pr.page_count > 1 ? "s" : ""} · <a href="/files/${esc(pr.dir)}/letter.pdf" target="_blank">Open this PDF ↗</a></p>${pagesHtml(pr)}` : `<p class="meta">${rr?.error ? "Render failed: " + esc(rr.error) : "Rendering with WordCraft…"}</p>`;
+  } else if (mode === "versions") {
+    body = `<div class="stack">${[...L.versions].reverse().map(v => `<div class="variant"><div class="row-between"><b>v${v.n} · ${esc(v.message)}</b><span class="meta">${esc(v.by)} · ${new Date(v.at).toLocaleString("en-AU")}</span></div>
+      <details><summary class="meta">Show text</summary><div class="ad-desc">${esc(v.paragraphs.map(p => p.text).join("\n\n"))}</div></details>
+      <div class="row"><button type="button" class="small" data-letter-restore="${v.n}">Restore to working copy</button></div></div>`).join("")}</div>`;
+  } else {
+    ensureLetterRender(L);
+    const ed = (key, value, tag, cls = "", ph = "") => {
+      const pend = UI.pending.get(key); const conflict = UI.conflicts.has(key);
+      return `<${tag} class="${cls} dv-ed${pend ? " dirty" : ""}${conflict ? " conflict" : ""}" contenteditable="plaintext-only" spellcheck="true" data-led="${esc(key)}" data-key="${esc(key)}"${ph ? ` data-ph="${esc(ph)}"` : ""}>${esc(pend ? pend.value : value)}</${tag}>`;
+    };
+    body = `<div class="dv-bar"><span class="meta dv-legend">Hover a paragraph to see where it came from · click to edit · Enter starts a new paragraph, Shift+Enter a new line</span></div>
+      <div class="dv-paper letter" data-letterview="${esc(L.id)}">
+        <h1 class="cl-name">${esc(L.header.name)}</h1>
+        <div class="dv-contact">${(L.header.contact || []).map(c => `<span>${esc(c.text)}</span>`).join('<span class="dv-sep">·</span>')}</div><hr>
+        ${ed("lh|date", L.date || "", "div", "cl-date")}
+        ${ed("lh|recipient", L.header.recipient || "", "div", "cl-recipient")}
+        ${L.working.paragraphs.map(p => `<div class="cl-p ${esc(p.kind)}${p.needs_input ? " needs" : ""}${p.edited ? " edited" : ""}" data-lpop="${esc(p.id)}"><span class="dv-handle" data-lpin="${esc(p.id)}" title="Where this came from">⋮</span>${ed("lp|" + p.id, p.text, "p", "", "Write this paragraph…")}</div>`).join("")}
+      </div>`;
+  }
+  return head + `<div class="apps-pane-body" data-scroll="res">${body}</div>` + `<div class="app-composer">
+    <div class="row-between"><b>Ask the AI to improve the letter</b><span class="meta">${(() => { const acts = [...S.actions.values()].filter(a => a.type === "write-cover-letter" && a.inputs?.letter === L.id && !["completed", "cancelled"].includes(a.state)); return acts.length ? `${acts.length} request(s) with the agent: ${acts.map(a => esc(a.state)).join(", ")}` : "An agent edits the letter and saves a version you can compare or restore"; })()}</span></div>
+    <textarea rows="2" data-key="lsugg:${esc(L.id)}" data-letter-sugg="${esc(L.id)}" placeholder="e.g. Make the opening warmer; mention the 10–12 week delivery cycle; tighten to 250 words">${esc(UI.pending.get("lsugg:" + L.id)?.value || "")}</textarea>
+    <div class="row"><button type="button" class="small primary" data-letter-act="ai">Send to AI agent</button><span class="spacer"></span><span class="meta">Facts come only from your résumé and evidence; the agent never invents a reason for applying.</span></div></div>`;
+}
+function popLetterHtml(L, pidv) {
+  const p = L.working.paragraphs.find(x => x.id === pidv); if (!p) return "";
+  const gen = L.generation || {};
+  const srcs = (p.sources || []);
+  const label = { salutation: "Greeting", opening: "Opening", evidence: "Evidence", why: "Why this company", closing: "Closing", signoff: "Sign-off", body: "Paragraph" }[p.kind] || "Paragraph";
+  return `<div class="dv-pop-head"><b>${esc(label)}</b><span class="spacer"></span><button type="button" class="small" data-lpa="close">✕</button></div>
+    ${p.needs_input ? '<p class="lint">This one is yours: say in your own words why you want this job. The generator never invents motivation.</p>' : ""}
+    ${p.edited ? '<p class="meta">Edited since it was generated.</p>' : ""}
+    ${(p.themes || []).length ? `<p>Answers: ${(p.themes || []).map(t => `<span class="pill theme covered">${esc((gen.themes || []).find(x => x.id === t) ? t : t)}</span>`).join(" ")}</p>` : ""}
+    ${srcs.length ? `<h4>Built from</h4>${srcs.map(s => s.bullet ? `<div class="dv-alt"><div>${esc(s.text)}</div><div class="meta">${esc(s.org)} · résumé bullet <code>${esc(s.bullet)}</code>${s.variant ? ` · variant <code>${esc(s.variant)}</code>` : ""}</div></div>`
+      : s.summary ? `<div class="dv-alt"><div>${esc(s.text)}</div><div class="meta">résumé summary</div></div>` : s.ad ? `<div class="dv-alt"><div>“${esc(s.text)}”</div><div class="meta">from the ad</div></div>` : "").join("")}` : '<p class="meta">No recorded source (written by hand or by an agent).</p>'}
+    <div class="dv-ask"><textarea rows="2" data-lpa-ask placeholder="Ask the AI to rework this paragraph"></textarea>
+      <div class="row"><button type="button" class="small primary" data-lpa="ask">Send to AI agent</button><span class="spacer"></span><button type="button" class="small" data-lpa="move" data-delta="-1">↑</button><button type="button" class="small" data-lpa="move" data-delta="1">↓</button><button type="button" class="small danger" data-lpa="delete">Delete</button></div></div>`;
+}
+function showLetterPop(target, pinned = false) {
+  const r = appSel(); const L = r && letterFor(r.j.id); if (!L) return;
+  const pidv = target.dataset.lpop || target.dataset.lpin;
+  const el = popEl(); const html = popLetterHtml(L, pidv); if (!html) return hidePop();
+  POP.key = "letter:" + pidv; POP.pinned = pinned; el.innerHTML = html; el.hidden = false; el.classList.toggle("pinned", pinned);
+  const anchor = target.closest(".cl-p") || target; $$(".cl-p.hot").forEach(x => x.classList.remove("hot")); anchor.classList.add("hot");
+  const rect = anchor.getBoundingClientRect(), pane = $("[data-app-res]").getBoundingClientRect();
+  const w = Math.min(560, pane.width - 24); el.style.width = w + "px";
+  el.style.left = Math.max(pane.left + 12, Math.min(rect.left, pane.right - w - 12)) + "px";
+  const floor = Math.max(pane.top, 8), below = window.innerHeight - rect.bottom - 14, above = rect.top - floor - 8;
+  const useBelow = below >= Math.min(el.scrollHeight, 300) || below >= above; const room = Math.max(160, useBelow ? below : above);
+  el.style.maxHeight = Math.min(room, window.innerHeight * 0.7) + "px";
+  el.style.top = (useBelow ? rect.bottom + 6 : Math.max(floor, rect.top - Math.min(el.scrollHeight, room) - 6)) + "px";
+  const srcTerms = (L.working.paragraphs.find(x => x.id === pidv)?.sources || []).filter(s => s.ad).map(s => s.text);
+  if (srcTerms.length) highlightAd(toks(srcTerms.join(" ")).size ? [...toks(srcTerms[0])].slice(0, 6) : []);
+}
+async function letterFlush(key) {
+  const pend = UI.pending.get(key); if (!pend || pend.inflight || UI.conflicts.has(key)) return;
+  pend.inflight = true; const sent = pend.value;
+  const [, k] = key.split("|");
+  const op = key.startsWith("lh|") ? { op: "header", field: k, value: sent } : { op: "set", id: k, text: sent, expect: pend.expect };
+  try {
+    const x = await api("POST", `/api/letters/${pend.letter}/patch`, { ops: [op] }); S.letters.set(x.letter.id, x.letter);
+    const now = UI.pending.get(key); if (now && now.value === sent) UI.pending.delete(key); else if (now) { now.expect = sent; now.inflight = false; setTimeout(() => letterFlush(key), 50); }
+  } catch (e) {
+    pend.inflight = false;
+    if (e.code === "conflict") { const L = await api("GET", "/api/letters/" + pend.letter); S.letters.set(L.id, L); UI.conflicts.set(key, { theirs: e.details?.current ?? "(deleted)" }); toast("That paragraph changed elsewhere; your text is kept. Save again to overwrite, or reload.", true); }
+    else toast(e.message, true);
+  }
+  scheduleRender(["letter"]);
+}
+async function letterOps(L, ops, msg) {
+  const x = await api("POST", `/api/letters/${L.id}/patch`, { ops }); S.letters.set(x.letter.id, x.letter); scheduleRender(["letter"]); if (msg) toast(msg); return x;
+}
+function setupLetters() {
+  const root = $("#applications");
+  root.addEventListener("click", guard(async (e) => {
+    const q = (s) => e.target.closest(s);
+    if (q("[data-app-side]") && false) return;
+    if (q("[data-app-kind]")) { UI.appKind = q("[data-app-kind]").dataset.appKind; lsSet("wb.appKind", UI.appKind); hidePop(); return renderApplications(); }
+    if (q("[data-letter-mode]")) { UI.letterMode = q("[data-letter-mode]").dataset.letterMode; hidePop(); return renderApplications(); }
+    if (q("[data-lpin]")) { e.preventDefault(); return showLetterPop(q("[data-lpin]"), true); }
+    if (q("[data-letter-restore]")) {
+      const r = appSel(); const L = letterFor(r.j.id); const n = Number(q("[data-letter-restore]").dataset.letterRestore);
+      if (!(await ask({ title: `Restore v${n}?`, text: "Your current text is kept as a version first.", ok: "Restore" }))) return;
+      const x = await api("POST", `/api/letters/${L.id}/restore`, { version: n }); S.letters.set(x.id, x); UI.letterMode = "doc"; return renderApplications();
+    }
+    const b = q("[data-letter-act]"); if (!b) return;
+    const r = appSel(); if (!r) return; const L = letterFor(r.j.id); const act = b.dataset.letterAct;
+    if (act === "generate" || act === "regenerate") {
+      if (act === "regenerate" && !(await ask({ title: "Regenerate the cover letter?", text: "Drafts again from the job's current résumé and the ad. Your current text is saved as a version first, so nothing is lost.", ok: "Regenerate" }))) return;
+      toast("Drafting from your résumé and the ad…");
+      const x = await api("POST", "/api/letters", { job: r.j.id }); S.letters.set(x.id, x); UI.letterMode = "doc"; renderApplications(); return toast("Draft ready. Write the marked “why” paragraph in your own words.");
+    }
+    if (!L) return;
+    if (act === "commit") { const m = (root.querySelector("[data-letter-msg]")?.value || "").trim(); for (const k of [...UI.pending.keys()]) if (k.startsWith("lp|") || k.startsWith("lh|")) await letterFlush(k); const x = await api("POST", `/api/letters/${L.id}/commit`, { message: m || "Edited" }); S.letters.set(x.id, x); renderApplications(); return toast(`Saved v${x.versions.length}`); }
+    if (act === "pdf" || act === "docx") {
+      toast("Preparing " + act.toUpperCase() + "…");
+      const x = await api("POST", `/api/letters/${L.id}/export`, { formats: [act] });
+      const f = x.files[0]; const a = Object.assign(document.createElement("a"), { href: `/files/exports/${x.id}/${f.file}`, download: f.file }); document.body.append(a); a.click(); a.remove();
+      return toast(`${f.file} · ${x.ref}`);
+    }
+    if (act === "text") {
+      const { text } = await api("GET", `/api/letters/${L.id}/text`);
+      const fallback = () => { modal(`<h3>Cover letter text</h3><textarea rows="24" style="width:100%">${esc(text)}</textarea>`); $("#modal textarea")?.select(); };
+      try { const ok = await Promise.race([navigator.clipboard.writeText(text).then(() => true), new Promise(res => setTimeout(() => res(false), 1500))]); return ok ? toast("Copied the letter text") : fallback(); } catch { return fallback(); }
+    }
+    if (act === "ai") {
+      const text = (root.querySelector("[data-letter-sugg]")?.value || "").trim(); if (!text) return toast("Write what you want changed first", true);
+      const a = await api("POST", `/api/letters/${L.id}/request`, { instructions: text }); UI.pending.delete("lsugg:" + L.id); renderApplications();
+      return toast(`Queued ${a.id}. The agent's edit arrives as a new version you can compare or restore.`);
+    }
+  }));
+  root.addEventListener("input", (e) => {
+    const t = e.target;
+    if (t.dataset?.letterSugg) UI.pending.set("lsugg:" + t.dataset.letterSugg, { value: t.value });
+    const el = t.closest?.("[data-led]"); if (!el) return;
+    const key = el.dataset.led; const r = appSel(); const L = letterFor(r.j.id); if (!L) return;
+    const prev = UI.pending.get(key);
+    const cur = key.startsWith("lh|") ? (key === "lh|date" ? L.date : L.header.recipient) : L.working.paragraphs.find(p => p.id === key.slice(3))?.text;
+    UI.pending.set(key, { letter: L.id, value: el.innerText.replace(/\n$/, ""), expect: prev ? prev.expect : cur, inflight: false });
+    el.classList.add("dirty");
+    clearTimeout(saveTimers.get(key)); saveTimers.set(key, setTimeout(() => letterFlush(key), 700));
+  });
+  root.addEventListener("focusout", (e) => {
+    const el = e.target.closest?.("[data-led]"); if (!el) return;
+    const k = el.dataset.led; if (UI.pending.has(k)) { clearTimeout(saveTimers.get(k)); letterFlush(k); }
+    setTimeout(() => { if (!document.activeElement?.closest?.("[data-letterview]")) renderApplications(); }, 0);
+  });
+  root.addEventListener("keydown", guard(async (e) => {
+    const el = e.target.closest?.("[data-led]"); if (!el || !el.dataset.led.startsWith("lp|")) return;
+    if (e.key === "Escape") return el.blur();
+    if (e.key !== "Enter" || e.shiftKey) return;
+    e.preventDefault();
+    const r = appSel(); const L = letterFor(r.j.id); const key = el.dataset.led;
+    clearTimeout(saveTimers.get(key)); if (UI.pending.has(key)) await letterFlush(key);
+    const x = await letterOps(S.letters.get(L.id), [{ op: "insert", after: key.slice(3), text: "" }]);
+    UI.focusAfter = "lp|" + x.created_ids[0]; el.blur();
+  }));
+  root.addEventListener("mouseover", (e) => {
+    const t = e.target.closest("[data-letterview] [data-lpop]"); if (!t || POP.pinned) return;
+    if (document.activeElement?.isContentEditable && document.activeElement.closest("[data-letterview]")) return;
+    clearTimeout(POP.hideT); if (POP.key === "letter:" + t.dataset.lpop && !POP.el?.hidden) return;
+    clearTimeout(POP.showT); POP.showT = setTimeout(() => showLetterPop(t), POP.el && !POP.el.hidden ? 120 : 350);
+  });
+  root.addEventListener("mouseout", (e) => { const t = e.target.closest("[data-letterview] [data-lpop]"); if (!t || t.contains(e.relatedTarget)) return; clearTimeout(POP.showT); if (!POP.pinned) POP.hideT = setTimeout(hidePop, 300); });
+  popEl().addEventListener("click", guard(async (e) => {
+    const b = e.target.closest("[data-lpa]"); if (!b || !POP.key?.startsWith("letter:")) return;
+    const pidv = POP.key.slice(7); const r = appSel(); const L = letterFor(r.j.id); const p = L?.working.paragraphs.find(x => x.id === pidv); if (!p) return hidePop();
+    const k = b.dataset.lpa;
+    if (k === "close") return hidePop();
+    if (k === "move") { await letterOps(L, [{ op: "move", id: pidv, delta: Number(b.dataset.delta) }]); return hidePop(); }
+    if (k === "delete") { hidePop(); return letterOps(L, [{ op: "delete", id: pidv, expect: p.text }], "Paragraph deleted (restore from Versions)"); }
+    if (k === "ask") {
+      const text = (POP.el.querySelector("[data-lpa-ask]")?.value || "").trim(); if (!text) return toast("Write what you want changed first", true);
+      const a = await api("POST", `/api/letters/${L.id}/request`, { instructions: text, paragraph: pidv }); hidePop(); return toast(`Queued ${a.id} for this paragraph.`);
+    }
+  }));
+}
+function focusLetterField(spec) {
+  const el = $(`[data-letterview] [data-led="${CSS.escape(spec)}"]`); if (!el) return false;
+  el.focus(); const rg = document.createRange(); rg.selectNodeContents(el); rg.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(rg); return true;
+}
+
 // ======================= tabs & boot =======================
 function topHeight() { const h = $("header.top")?.offsetHeight || 50; document.documentElement.style.setProperty("--top-h", h + "px"); }
 function switchTab(tab) {
@@ -1602,7 +1845,7 @@ async function boot() {
   $("#actor").value = lsGet("wb.actor", "editor");
   $("#actor").addEventListener("change", () => lsSet("wb.actor", actor()));
   $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) switchTab(b.dataset.tab); });
-  setupJobs(); setupResumes(); setupResumes($("#view-applications")); setupLibrary(); setupQueue(); setupApplications(); setupDocView();
+  setupJobs(); setupResumes(); setupResumes($("#view-applications")); setupLibrary(); setupQueue(); setupApplications(); setupDocView(); setupLetters();
   window.addEventListener("resize", topHeight);
   window.addEventListener("beforeunload", (e) => { if ([...UI.pending.keys()].some(k => /\|/.test(k))) { e.preventDefault(); e.returnValue = ""; } });
   loadBootstrap(await api("GET", "/api/bootstrap"));

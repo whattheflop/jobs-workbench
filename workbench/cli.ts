@@ -6,6 +6,7 @@ import * as core from "./lib/core.ts";
 import * as res from "./lib/resumes.ts";
 import * as imp from "./lib/importers.ts";
 import * as tailor from "./lib/tailor.ts";
+import * as letters from "./lib/letters.ts";
 import { dataRoot, WorkbenchError } from "./lib/store.ts";
 
 const HELP = `node workbench/cli.ts <group> <command> [args] [--flags]
@@ -15,6 +16,8 @@ Data root: $WORKBENCH_DATA (default <repo>/data)
 import all | reports | library | ranking [file.md] | master | saved-resumes | lists <file> [--mode merge|replace] [--force]
        jobs <file.json> [--board B] [--round R]   (array or {board, jobs:[...]}) | report-dir <dir> [--round R]
 tailor build --job ID [--rebuild] | tailor shortlist [--rebuild]   assemble job résumés from the library (explicit; assigns only unassigned jobs)
+tailor fit --job ID [--ref REF]                                    the posting's requirement themes and what a résumé covers
+letters generate --job ID [--ref REF] | get ID | list | text ID | patch ID --json OPS | commit ID -m MSG | restore ID --version N | render ID | export ID [--formats pdf,docx] | request ID --instructions TEXT [--paragraph PID]
 backup [--out DIR]                              zip of data/ without the render cache
 jobs list [--status S] [--shortlisted] [--hidden] [--q TEXT] [--limit N] | get <id> | add --input job.json
      state <id> [--shortlisted true|false] [--stretch true|false] [--hidden true|false] [--status S] [--expect-rev N]
@@ -156,7 +159,21 @@ async function main() {
       break;
     }
     case "backup": return core.backupData({ out: flags.out });
+    case "letters": {
+      if (cmd === "generate") return letters.generateLetter(need(flags.job, "--job"), { actor, ref: flags.ref, message: flags.m || flags.message });
+      if (cmd === "get") return letters.getLetter(need(a1, "letter id"));
+      if (cmd === "list") return (await letters.listLetters()).map((l: any) => ({ id: l.id, job: l.job, employer: l.employer, title: l.title, versions: l.versions.length, rev: l.rev }));
+      if (cmd === "text") return { text: letters.letterText(await letters.getLetter(need(a1, "letter id"))) };
+      if (cmd === "patch") return letters.patchLetter(need(a1, "letter id"), body(flags), { actor, expectRev: flags["expect-rev"] });
+      if (cmd === "commit") return letters.commitLetter(need(a1, "letter id"), { actor, message: flags.m || flags.message });
+      if (cmd === "restore") return letters.restoreLetter(need(a1, "letter id"), Number(need(flags.version, "--version")), { actor });
+      if (cmd === "render") return letters.renderLetter(need(a1, "letter id"));
+      if (cmd === "export") return letters.exportLetter(need(a1, "letter id"), { formats: (flags.formats || "pdf").split(","), actor });
+      if (cmd === "request") return letters.requestLetterRewrite(need(a1, "letter id"), { instructions: flags.instructions, paragraph: flags.paragraph, actor });
+      break;
+    }
     case "tailor": {
+      if (cmd === "fit") return tailor.fitReport(need(flags.job, "--job"), flags.ref);
       if (cmd === "build") return tailor.buildForJob(need(flags.job, "--job"), { actor, rebuild: bool(flags.rebuild), assign: flags.assign || "if-unassigned" });
       if (cmd === "shortlist") {
         const out = [];

@@ -10,6 +10,7 @@ import * as core from "./lib/core.ts";
 import * as res from "./lib/resumes.ts";
 import * as imp from "./lib/importers.ts";
 import * as tailor from "./lib/tailor.ts";
+import * as letters from "./lib/letters.ts";
 import { dataRoot, p, rel, WorkbenchError, REPO_ROOT, randomId, sha256 } from "./lib/store.ts";
 
 const HOST = "127.0.0.1";
@@ -36,6 +37,7 @@ function classify(relPath: string): { kind: string; id: string } | null {
     case "notes": return parts.length === 2 ? { kind: "note", id: base } : null;
     case "actions": return parts.length === 2 ? { kind: "action", id: base } : null;
     case "usage": return parts.length === 2 ? { kind: "usage", id: base } : null;
+    case "letters": return parts.length === 2 ? { kind: "letter", id: base } : null;
     case "settings.json": return { kind: "settings", id: "settings" };
     case "exports": return parts.length === 3 && base === "manifest" ? { kind: "export", id: parts[1] } : null;
     case "resumes":
@@ -192,7 +194,7 @@ const routes: Route[] = [
     jobs: all("job"), jobState: all("jobState"), notes: all("note"), actions: all("action"), docs: all("doc"),
     revisions: all("revision"), proposals: all("proposal"), variants: all("variant"), experiences: all("experience"), presets: all("preset"),
     libraryMeta: Object.fromEntries([...index.values()].filter(r => r.kind === "libraryMeta").map(r => [r.id, r.record])),
-    settings: index.get("settings.json")?.record || { contract_discount_percent: 30 }, usage: all("usage"), exports: all("export"),
+    settings: index.get("settings.json")?.record || { contract_discount_percent: 30 }, usage: all("usage"), exports: all("export"), letters: all("letter"),
     problems: [...problems.values()], statuses: core.STATUSES,
   })],
   ["GET", /^\/api\/problems$/, async () => [...problems.values()]],
@@ -202,6 +204,16 @@ const routes: Route[] = [
   ["GET", /^\/api\/activity$/, async (_m, _b, q) => { await flushActivity(); return readActivity(Math.min(5000, Number(q.get("limit") || 300))); }],
   ["GET", /^\/api\/stale-drafts$/, async () => res.staleDrafts()],
   ["POST", /^\/api\/tailor$/, async (_m, b, _q, actor) => tailor.buildForJob(b.job, { actor, rebuild: Boolean(b.rebuild), assign: b.assign || "if-unassigned" })],
+  ["GET", /^\/api\/fit$/, async (_m, _b, q) => tailor.fitReport(q.get("job"), q.get("ref") || undefined)],
+  ["POST", /^\/api\/letters$/, async (_m, b, _q, actor) => letters.generateLetter(b.job, { actor, ref: b.ref, message: b.message })],
+  ["GET", /^\/api\/letters\/(cl-[a-z0-9-]+)$/, async (m) => letters.getLetter(m[1])],
+  ["POST", /^\/api\/letters\/(cl-[a-z0-9-]+)\/patch$/, async (m, b, _q, actor) => letters.patchLetter(m[1], b.ops || [], { actor, expectRev: b.expectRev })],
+  ["POST", /^\/api\/letters\/(cl-[a-z0-9-]+)\/commit$/, async (m, b, _q, actor) => letters.commitLetter(m[1], { actor, message: b.message })],
+  ["POST", /^\/api\/letters\/(cl-[a-z0-9-]+)\/restore$/, async (m, b, _q, actor) => letters.restoreLetter(m[1], b.version, { actor })],
+  ["POST", /^\/api\/letters\/(cl-[a-z0-9-]+)\/render$/, async (m) => letters.renderLetter(m[1])],
+  ["POST", /^\/api\/letters\/(cl-[a-z0-9-]+)\/export$/, async (m, b, _q, actor) => letters.exportLetter(m[1], { formats: b.formats, actor })],
+  ["POST", /^\/api\/letters\/(cl-[a-z0-9-]+)\/request$/, async (m, b, _q, actor) => letters.requestLetterRewrite(m[1], { instructions: b.instructions, paragraph: b.paragraph, actor })],
+  ["GET", /^\/api\/letters\/(cl-[a-z0-9-]+)\/text$/, async (m) => ({ text: letters.letterText(await letters.getLetter(m[1])) })],
   ["GET", /^\/api\/refs\/([^/]+)\/text$/, async (m) => ({ text: tailor.plainText((await res.resolveRef(m[1])).content) })],
   ["POST", /^\/api\/import\/ranking$/, async (_m, _b, _q, actor) => imp.importBulletRanking({ actor })],
   ["POST", /^\/api\/backup$/, async () => core.backupData({})],

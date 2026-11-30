@@ -299,3 +299,27 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--border); borde
 .dv-ask { border-top: 1px solid var(--border); padding-top: 6px; display: grid; gap: 4px; }
 mark, mark.dv-hit { background: #ffe08a; color: #222; border-radius: 2px; padding: 0 1px; }
 .dv-pop[hidden] { display: none; }
+
+/* requirement coverage strip */
+.cov { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.cov-chip { font-size: calc(10.5px + 2px * var(--w, .5)); border-radius: 99px; padding: 1px 8px; border: 1px solid var(--border); cursor: default; opacity: calc(.55 + .45 * var(--w, .5)); }
+.cov-chip.covered { color: var(--green); border-color: var(--green); }
+.cov-chip.skills-only { color: var(--warn); border-color: var(--warn); border-style: dashed; }
+.cov-chip.gap { color: var(--bad); border-color: var(--bad); background: var(--del); }
+.cov-chip:hover { opacity: 1; box-shadow: 0 0 0 1px currentColor; }
+.dv-b.covhot { background: #e3f6ea; outline: 1px solid #8fd1a8; }
+.pill.theme { background: var(--panel); }
+.pill.theme.covered { color: var(--green); border-color: var(--green); }
+.kind-seg button { font-weight: 650; }
+/* cover letter paper */
+.dv-paper.letter { font: 13.5px/1.5 Arial, "Segoe UI", system-ui, sans-serif; padding: 40px 56px 48px; }
+.dv-paper.letter .cl-name { font-size: 26px; letter-spacing: .05em; color: #1f4e79; }
+.cl-date { color: #5a6270; margin: 14px 0 8px; }
+.cl-recipient { white-space: pre-line; margin-bottom: 14px; }
+.cl-p { position: relative; margin: 0 0 10px; border-radius: 3px; }
+.cl-p p { margin: 0; white-space: pre-line; }
+.cl-p.needs p { background: #fff4d6; outline: 1px dashed #d19a2a; color: #6b4a00; }
+.cl-p.edited p { text-decoration: underline solid #7a8fb8 1px; text-underline-offset: 3px; }
+.cl-p.hot { background: #fff6dc; outline: 1px solid #f0d58a; }
+.cl-p .dv-handle { left: -30px; }
+.cl-p:hover .dv-handle, .cl-p.hot .dv-handle { opacity: 1; }

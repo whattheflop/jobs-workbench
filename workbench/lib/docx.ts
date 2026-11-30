@@ -161,9 +161,34 @@ const TEMPLATE_DIR = () => path.join(REPO_ROOT, "workbench", "template");
 
 /** Deterministic DOCX bytes for a structured résumé, using the archived package parts of the November layout. */
 export function buildDocx(resume, { title = "Candidate Name", created = "2026-11-25T00:00:00Z" }: any = {}) {
+  const { xml, rels } = buildDocumentXml(resume);
+  return packDocx(xml, rels, { title, created });
+}
+
+/** Cover letter in the same visual identity as the résumé: name, headline-style contact rule, date, recipient, paragraphs. */
+export function buildLetterDocx(letter, { created = "2026-11-25T00:00:00Z" }: any = {}) {
+  const rels = [];
+  const link = (url, runXml) => { rels.push(url); return `<w:hyperlink r:id="rIdL${rels.length}" w:history="1">${runXml}</w:hyperlink>`; };
+  const ps = [];
+  ps.push(PARA({ after: 35, line: 460, sz: 40 }, RUN(letter.name || "", { b: true, color: "1F4E79", sz: 40, spacing: 40 })));
+  const contact = (letter.contact || []).map((c, i) => (i ? RUN("  •  ", { color: "A9BCD0", sz: 18 }) : "") +
+    (c.url ? link(c.url, RUN(c.text, { color: "5A6270", sz: 18 })) : RUN(c.text, { color: "5A6270", sz: 18 }))).join("");
+  ps.push(PARA({ after: 360, sz: 18, border: '<w:pBdr><w:bottom w:val="single" w:sz="18" w:space="6" w:color="1F4E79"/></w:pBdr>' }, contact));
+  if (letter.date) ps.push(PARA({ after: 200, line: 276, sz: 21 }, RUN(letter.date, { color: "5A6270", sz: 21 })));
+  for (const line of String(letter.recipient || "").split("\n").filter(Boolean)) ps.push(PARA({ after: 0, line: 276, sz: 21 }, RUN(line, { sz: 21 })));
+  if (letter.recipient) ps.push(PARA({ after: 200, line: 276, sz: 21 }, ""));
+  for (const para of letter.paragraphs || []) {
+    const lines = String(para.text || "").split("\n");
+    lines.forEach((ln, i) => ps.push(PARA({ after: i === lines.length - 1 ? 200 : 0, line: 300, sz: 21 }, RUN(ln, { sz: 21 }))));
+  }
+  const sect = '<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:right="1134" w:bottom="900" w:left="1134" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720" w:num="1"/></w:sectPr>';
+  const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document ${NS}><w:body>${ps.join("")}${sect}</w:body></w:document>`;
+  return packDocx(xml, rels, { title: `${letter.name || "Candidate Name"} – cover letter`, created });
+}
+
+function packDocx(xml, rels, { title = "Candidate Name", created = "2026-11-25T00:00:00Z" }: any = {}) {
   const dir = TEMPLATE_DIR();
   const read = (n) => fs.readFileSync(path.join(dir, n));
-  const { xml, rels } = buildDocumentXml(resume);
   const relXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     rels.map((u, i) => `<Relationship Id="rIdL${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${esc(u)}" TargetMode="External"/>`).join("") +
     `<Relationship Id="rIdS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/><Relationship Id="rIdS3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rIdS4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>`;
