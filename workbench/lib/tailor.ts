@@ -8,7 +8,7 @@ import { WorkbenchError, nowIso, actorOf, profile } from "./store.ts";
 import { getJob, getJobState, listLibrary } from "./core.ts";
 import { adThemes, weightMap, bulletThemes, coverage, reorderSkills, relevance, stackThemes } from "./fit.ts";
 import {
-  MASTER, listDocs, branchDoc, patchDoc, renderContent, lintContent, resolveRef, contentHash, type Resume,
+  MASTER, listDocs, branchDoc, patchDoc, renderContent, lintContent, resolveRef, contentHash, wordcraftVersion, type Resume,
 } from "./resumes.ts";
 
 export const ENGINE = "workbench/lib/tailor.ts v2 (requirement themes)";
@@ -225,10 +225,12 @@ export async function buildForJob(jobId: string, { actor, rebuild = false, assig
   const intro = composeIntro(job, master);
   const shorter = new Set<string>();
   const exclude = new Set<string>();
-  let plan, content, render, attempts = [], budgetCut = 0;
+  const hasRenderer = !(await wordcraftVersion()).startsWith("unavailable:");
+  let plan, content, render = null, attempts = [], budgetCut = 0;
   for (let i = 0; i < 14; i++) {
     plan = chooseBullets(master, library, job, { exclude, shorter, budgetCut });
     content = applyChoice(master, plan, intro, job);
+    if (!hasRenderer) break;
     render = await renderContent(content);
     attempts.push({ attempt: i + 1, pages: render.page_count, shorter: [...shorter], bullets: plan.slots.reduce((n: number, s: any) => n + s.chosen.length, 0) });
     if (render.one_page) break;
@@ -247,7 +249,7 @@ export async function buildForJob(jobId: string, { actor, rebuild = false, assig
     intro: { mode: intro.mode, skill: intro.skill, kind: intro.kind, level: intro.level, words: intro.words },
     choices: plan.slots.map((s: any) => ({ slot: s.label, bullets: s.chosen.map((c: any) => ({ variant: c.v.id, status: c.v.status, rank: c.rank, band: c.band, fit: c.fit_lanes, themes: c.themes, relevance: c.rel, matched_terms: c.hits, score: +c.score.toFixed(2) })), not_used: s.skipped })),
     proposed_variants_used: plan.slots.flatMap((s: any) => s.chosen.filter((c: any) => c.v.status === "proposed").map((c: any) => c.v.id)),
-    one_page: render.one_page, page_attempts: attempts, lint: lint.map((i: any) => ({ rule: i.rule, severity: i.severity, key: i.key, message: i.message })),
+    one_page: render?.one_page ?? null, page_fit: hasRenderer ? "rendered" : "renderer-unavailable", page_attempts: attempts, lint: lint.map((i: any) => ({ rule: i.rule, severity: i.severity, key: i.key, message: i.message })),
     review: "Assembled from evidence-backed library wordings; review before use. Nothing was invented or sent anywhere.",
     note: "Assembled from library bullets by the posting's requirement themes (coverage first, then reviewed rank). No model call.",
   };
@@ -261,7 +263,7 @@ export async function buildForJob(jobId: string, { actor, rebuild = false, assig
   const after = await getJobState(jobId);
   return {
     job: jobId, employer: job.normalized.employer, title: job.normalized.title, doc: docId, revision: res.doc.head_revision,
-    content_sha256: contentHash(content), one_page: render.one_page, pages: render.page_count, lanes, intro_from: `composed:${intro.kind}/${intro.level}`,
+    content_sha256: contentHash(content), one_page: generation.one_page, page_fit: generation.page_fit, pages: render?.page_count ?? null, lanes, intro_from: `composed:${intro.kind}/${intro.level}`,
     assigned: after.assigned_doc === docId, assignment_note: after.assigned_doc && after.assigned_doc !== docId ? `job keeps ${after.assigned_doc}` : undefined,
     proposed_used: generation.proposed_variants_used, lint_warnings: lint.filter((i: any) => i.severity === "warn").length, master_revision: source.revision,
   };

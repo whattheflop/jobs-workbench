@@ -8,8 +8,17 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+export const demoMode = () => process.argv.includes("--demo");
 export function dataRoot() {
-  return path.resolve(process.env.WORKBENCH_DATA || path.join(REPO_ROOT, "data"));
+  return demoMode()
+    ? path.resolve(process.env.WORKBENCH_DEMO_DATA || path.join(REPO_ROOT, ".workbench-demo"))
+    : path.resolve(process.env.WORKBENCH_DATA || path.join(REPO_ROOT, "data"));
+}
+export function inputsRoot() {
+  return demoMode() ? path.join(REPO_ROOT, "demo") : path.resolve(process.env.WORKBENCH_INPUTS || REPO_ROOT);
+}
+export function contextDir() {
+  return path.resolve((!demoMode() && process.env.WORKBENCH_CONTEXT) || path.join(inputsRoot(), "resume-context"));
 }
 export function p(...parts) { return path.join(dataRoot(), ...parts); }
 export function rel(abs) { return path.relative(dataRoot(), abs).split(path.sep).join("/"); }

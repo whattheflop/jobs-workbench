@@ -41,7 +41,7 @@ h2 { font-size: 17px; } h3 { font-size: 15px; } h4 { font-size: 13px; margin: 8p
 .toast { position: fixed; bottom: 16px; right: 16px; max-width: 420px; background: var(--panel); border: 1px solid var(--border); padding: 10px 14px; border-radius: 10px; z-index: 20; font-size: 13px; box-shadow: 0 4px 18px #0003; }
 .toast.err { border-color: var(--bad); }
 
-/* jobs (mirrors reports/2026-11-26/job-search.html) */
+/* jobs browser */
 .job-controls { display: grid; gap: 10px; }
 .job-controls label, .level-filter { display: grid; gap: 3px; font-size: 12px; font-weight: 650; min-width: 0; }
 .job-controls input, .job-controls select { width: 100%; min-height: 35px; font-size: 13px; }
@@ -393,3 +393,6 @@ mark, mark.dv-hit { background: #ffe08a; color: #222; border-radius: 2px; paddin
   .ch-row.open .ch-text { display: block; }
   .ch-keys { display: none; }
 }
+
+#demo-mode { display: none; }
+body[data-workspace="demo"] #demo-mode { display: inline-flex; white-space: nowrap; }

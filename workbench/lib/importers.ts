@@ -4,16 +4,18 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import {
-  p, REPO_ROOT, readJson, writeJson, createExclusive, jsonText, withLock, ensureDir, exists, updateJson,
+  p, REPO_ROOT, inputsRoot, contextDir, demoMode, readJson, writeJson, createExclusive, jsonText, withLock, ensureDir, exists, updateJson,
   WorkbenchError, nowIso, sha256, hashJson, slug, actorOf, profile,
 } from "./store.ts";
 import { paths, importLists } from "./core.ts";
 import { parseResumeDocx, resumeLines } from "./docx.ts";
 import { createMaster, createLibraryDoc, getDoc, MASTER, contentHash } from "./resumes.ts";
 
-const REPORT_DIR = path.join(REPO_ROOT, "reports", "2026-11-26");
-export const REFERENCE_PDF = () => process.env.WORKBENCH_REFERENCE_PDF || profile().referencePdf;
-const LAYOUT_DOCX = () => path.join(REPO_ROOT, profile().layoutDocx || "resume-drafts/layout.docx");
+export const reportDir = () => path.resolve((!demoMode() && process.env.WORKBENCH_REPORT_DIR) || path.join(inputsRoot(), "reports", "2026-11-26"));
+const libraryFile = () => path.resolve((!demoMode() && process.env.WORKBENCH_LIBRARY) || path.join(inputsRoot(), "resume-drafts", "bullet-library.json"));
+const baselineFile = () => path.resolve((!demoMode() && process.env.WORKBENCH_BASELINE) || path.join(contextDir(), "sources", "baseline-page-1.txt"));
+export const REFERENCE_PDF = () => (!demoMode() && process.env.WORKBENCH_REFERENCE_PDF) || profile().referencePdf;
+const LAYOUT_DOCX = () => path.resolve(inputsRoot(), profile().layoutDocx || "resume-drafts/layout.docx");
 
 export const REPORT_FILES = [
   { file: "seek.json", prefix: "seek", round: "Initial search", pay: "pay-research-seek.json" },
@@ -94,7 +96,9 @@ async function webRecords(reportsRoot: string) {
  * the six board datasets (575 postings) plus any later rounds the dashboard embeds (e.g. the open-web search),
  * with raw source records, pay research and role tags attached. Nothing is dropped or merged.
  */
-export async function importReports({ dir = REPORT_DIR, actor }: any = {}) {
+export async function importReports({ dir = reportDir(), actor }: any = {}) {
+  const stem = "reports/" + path.basename(path.resolve(dir));
+  const dashboard = stem + "/job-search.html";
   const html = await fsp.readFile(path.join(dir, "job-search.html"), "utf8");
   const index = unpackDashboard(html, "jobs-index");
   const detail = unpackDashboard(html, "jobs-detail-data");
@@ -109,12 +113,12 @@ export async function importReports({ dir = REPORT_DIR, actor }: any = {}) {
     for (const pf of spec.pay ? [spec.pay] : []) for (const r of JSON.parse(await fsp.readFile(path.join(dir, pf), "utf8")).jobs) pay.set(String(r.listing_id), { file: pf, record: r });
     const { jobs, ...meta } = data;
     files[spec.file] = { sha256: sha256(text), jobs: jobs.length };
-    await writeJson(p("sources", spec.file.replace(/\.json$/, ".meta.json")), { source_file: `reports/2026-11-26/${spec.file}`, sha256: sha256(text), round: spec.round, ...meta });
+    await writeJson(p("sources", spec.file.replace(/\.json$/, ".meta.json")), { source_file: stem + "/" + spec.file, sha256: sha256(text), round: spec.round, ...meta });
     for (const [i, raw] of jobs.entries()) {
       const id = `${spec.prefix}-${raw.listing_id}`;
       if (raws.has(id)) throw new WorkbenchError("import", "Duplicate source id " + id + " (no silent dedup)");
       const pr = pay.get(String(raw.listing_id)) || null;
-      raws.set(id, { file: `reports/2026-11-26/${spec.file}`, file_sha256: files[spec.file].sha256, index: i, round: spec.round, raw, pay_research: pr ? { file: `reports/2026-11-26/${pr.file}`, record: pr.record } : null });
+      raws.set(id, { file: stem + "/" + spec.file, file_sha256: files[spec.file].sha256, index: i, round: spec.round, raw, pay_research: pr ? { file: stem + "/" + pr.file, record: pr.record } : null });
     }
   }
   const web = await webRecords(path.dirname(dir));
@@ -136,12 +140,12 @@ export async function importReports({ dir = REPORT_DIR, actor }: any = {}) {
     const desc = description ?? src?.raw?.description ?? "";
     const rec: any = {
       schema: 1, id, board: normalized.board, listing_id: src?.raw?.listing_id != null ? String(src.raw.listing_id) : src?.raw?.source_listing_id || null,
-      source: { kind: "report", report_date: normalized.round === "Worldwide web search" ? "2026-11-27" : "2026-11-26", file: src?.file || "reports/2026-11-26/job-search.html",
+      source: { kind: "report", report_date: normalized.round === "Worldwide web search" && src?.file ? src.file.split("/")[1] : path.basename(stem), file: src?.file || dashboard,
         index: src?.index ?? null, group: src?.group || null, raw_ad_file: src?.raw?.raw_ad_file && src.file.endsWith("web-search-results.json") ? src.file.replace(/web-search-results\.json$/, src.raw.raw_ad_file) : null, round: normalized.round, file_sha256: src?.file_sha256 || null, dashboard_index: i, raw_missing: !src },
-      normalized, normalized_by: "reports/2026-11-26/job-search.html (embedded jobs-index)", detail: det, ...(detail_repairs.length ? { detail_repairs } : {}),
+      normalized, normalized_by: dashboard + " (embedded jobs-index)", detail: det, ...(detail_repairs.length ? { detail_repairs } : {}),
       description: desc, description_sha256: sha256(desc), raw: src?.raw ?? null,
       pay_research: src?.pay_research || null,
-      role_tags: tag ? { file: "reports/2026-11-26/next-search-role-tags.json", record: tag } : null,
+      role_tags: tag ? { file: stem + "/next-search-role-tags.json", record: tag } : null,
     };
     rec.source_sha256 = hashJson({ importer: 5, raw: rec.raw, normalized, det, desc, pr: rec.pay_research, tag: rec.role_tags, order: i, file: rec.source.file });
     const r = await writeIfChanged(paths.job(id), rec);
@@ -152,42 +156,43 @@ export async function importReports({ dir = REPORT_DIR, actor }: any = {}) {
   }
   const unused = [...raws.keys()].filter(id => !seen.has(id) && !web.has(id));
   const { jobs: _j, ...tagMeta } = tags;
-  await writeJson(p("sources", "next-search-role-tags.meta.json"), { source_file: "reports/2026-11-26/next-search-role-tags.json", ...tagMeta });
-  const ledger = { kind: "reports", report_dir: "reports/2026-11-26", dashboard_sha256: sha256(html), dashboard_jobs: index.length, files, open_web_records: web.size, counts,
+  await writeJson(p("sources", "next-search-role-tags.meta.json"), { source_file: stem + "/next-search-role-tags.json", ...tagMeta });
+  const ledger = { kind: "reports", report_dir: stem, dashboard_sha256: sha256(html), dashboard_jobs: index.length, files, open_web_records: web.size, counts,
     board_postings_not_in_dashboard: unused, missing_from_sources: index.filter((j: any) => !raws.has(j.id)).map((j: any) => j.id), imported_at: nowIso(), by: actorOf(actor) };
-  await writeJson(paths.importLedger("reports-2026-11-26"), ledger);
+  await writeJson(paths.importLedger("reports-" + path.basename(stem)), ledger);
   return ledger;
 }
 
 // ---------------- bullet library ----------------
-export async function importBulletLibrary({ actor }: any = {}) {
-  const file = path.join(REPO_ROOT, "resume-drafts", "bullet-library.json");
+export async function importBulletLibrary({ file = libraryFile() }: any = {}) {
+  const relative = path.relative(inputsRoot(), file);
+  const source = relative.startsWith("..") || path.isAbsolute(relative) ? path.basename(file) : relative.split(path.sep).join("/");
   const text = await fsp.readFile(file);
   const lib = JSON.parse(text.toString("utf8"));
   const out = { experiences: 0, variants: 0, variants_created: 0, presets: 0, historical_wordings: 0 };
   for (const [order, exp] of lib.experiences.entries()) {
     const achievements = exp.achievements.map((a: any) => ({ id: a.id, evidence: a.evidence, variant_ids: a.variants.map((v: any) => v.id), draft_wordings: a.draft_wordings || [] }));
     out.historical_wordings += achievements.reduce((n: number, a: any) => n + a.draft_wordings.length, 0);
-    const rec = { id: exp.id, order, organisation_or_project: exp.organisation_or_project, title: exp.title, dates: exp.dates, achievements, source: "resume-drafts/bullet-library.json" };
+    const rec = { id: exp.id, order, organisation_or_project: exp.organisation_or_project, title: exp.title, dates: exp.dates, achievements, source: source };
     (rec as any).source_sha256 = hashJson(rec);
     await writeIfChanged(paths.experience(exp.id), rec);
     out.experiences++;
     for (const a of exp.achievements) for (const v of a.variants) {
       out.variants++;
       const vrec = { id: v.id, experience: exp.id, achievement: a.id, evidence: a.evidence, text: v.text, target: v.target, status: "curated",
-        provenance: { kind: "bullet-library", file: "resume-drafts/bullet-library.json", sha256: sha256(text) }, history: [], rev: 1, created_at: nowIso() };
+        provenance: { kind: "bullet-library", file: source, sha256: sha256(text) }, history: [], rev: 1, created_at: nowIso() };
       // create-only: later human/agent edits to a variant are never overwritten by a re-import
       if (await createExclusive(paths.variant(v.id), jsonText(vrec))) out.variants_created++;
     }
   }
-  for (const pr of lib.shortlist_presets) {
+  for (const pr of lib.shortlist_presets || []) {
     out.presets++;
-    const rec = { id: slug(pr.target), ...pr, applied_automatically: false, note: "Reference only. Presets are never applied automatically; a user or agent may consult them when editing a draft.", source: "resume-drafts/bullet-library.json" };
+    const rec = { id: slug(pr.target), ...pr, applied_automatically: false, note: "Reference only. Presets are never applied automatically; a user or agent may consult them when editing a draft.", source: source };
     (rec as any).source_sha256 = hashJson(rec);
     await writeIfChanged(paths.preset(slug(pr.target)), rec);
   }
-  await writeJson(p("library", "evidence-sources.json"), lib.evidence_sources);
-  await writeJson(p("library", "meta.json"), { usage: lib.usage, schema_version: lib.schema_version, documents: lib.documents, source: "resume-drafts/bullet-library.json", source_sha256: sha256(text) });
+  await writeJson(p("library", "evidence-sources.json"), lib.evidence_sources || {});
+  await writeJson(p("library", "meta.json"), { usage: lib.usage, schema_version: lib.schema_version, documents: lib.documents, source: source, source_sha256: sha256(text) });
   if (!exists(p("library", "metric-rules.json"))) await writeJson(p("library", "metric-rules.json"), [
     ...profile().metricRules,
   ]);
@@ -200,7 +205,7 @@ const DATE_RE = /\s((?:[A-Z][a-z]{2} )?\d{4}(?: – (?:[A-Z][a-z]{2} \d{4}|Prese
 /** Build master content: November PDF text layer (baseline) poured into the archived editable layout's structure. */
 export async function buildMasterContent() {
   const layout = parseResumeDocx(await fsp.readFile(LAYOUT_DOCX()));
-  const baseline = (await fsp.readFile(path.join(REPO_ROOT, "resume-context", "sources", "baseline-page-1.txt"), "utf8")).replace(/\r/g, "").split("\n").map(s => s.trimEnd()).filter(Boolean);
+  const baseline = (await fsp.readFile(baselineFile(), "utf8")).replace(/\r/g, "").split("\n").map(s => s.trimEnd()).filter(Boolean);
   // logical items
   const items: any[] = [];
   const skillLabels = layout.sections.find((s: any) => s.kind === "skills").rows.map((r: any) => r.label);
@@ -244,9 +249,35 @@ export async function buildMasterContent() {
   const norm = (s: string) => s.replace(/\s+/g, " ").replace(/\s*\|\s*/g, "|").trim();
   const rebuilt = norm(resumeLines(c).filter(l => !["name", "contact"].includes(l.key)).map(l => l.text.replace(/^•\t/, "• ").replace(/\t/g, " ")).join(" "));
   const original = norm(baseline.join(" ").replace(/E X P E R I E N C E|S K I L L S|P R O J E C T S|E D U C A T I O N/g, (m) => m.replace(/ /g, "")));
-  if (rebuilt !== original) throw new WorkbenchError("import", "Master text does not reproduce the November PDF text layer");
+  if (rebuilt !== original) throw new WorkbenchError("import", "Master text does not reproduce the archived PDF text layer");
   for (const b of c.sections.flatMap((s: any) => (s.entries || []).flatMap((e: any) => [...e.bullets, ...e.roles.flatMap((r: any) => r.bullets)]))) delete b.source_paragraph;
   return c;
+}
+
+/** Seed a fresh workspace with a structured r?sum? or a DOCX produced by this workbench. */
+export async function importMaster({ content, docx, actor }: any = {}) {
+  if (docx) content = parseResumeDocx(await fsp.readFile(docx));
+  const nonempty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+  const arrayOf = (value: any, valid: (item: any) => boolean) => Array.isArray(value) && value.every(valid);
+  const ids = new Set<string>();
+  const record = (item: any) => {
+    if (!item || !nonempty(item.id) || ids.has(item.id)) return false;
+    ids.add(item.id);
+    return true;
+  };
+  const bullet = b => record(b) && nonempty(b.text);
+  const role = r => record(r) && nonempty(r.title) && arrayOf(r.bullets, bullet);
+  const entry = e => record(e) && nonempty(e.org) && arrayOf(e.bullets, bullet) && arrayOf(e.roles, role);
+  const section = s => record(s) && nonempty(s.kind) && nonempty(s.title) &&
+    (["skills", "education"].includes(s.kind)
+      ? arrayOf(s.rows, r => record(r) && nonempty(r.text))
+      : arrayOf(s.entries, entry));
+  if (!content || content.schema !== 1 || !nonempty(content.name) || !nonempty(content.headline) ||
+      typeof content.summary !== "string" || !arrayOf(content.contact, c => c && nonempty(c.text)) ||
+      !arrayOf(content.sections, section) || !content.sections.length) {
+    throw new WorkbenchError("bad_request", "Provide a structured r?sum? with unique record IDs, or a DOCX exported by the workbench. See the example in demo/master.json.");
+  }
+  return createMaster(content, { message: "Imported the master r?sum?" }, actor || "import");
 }
 
 export async function seedMaster({ actor }: any = {}) {
@@ -266,10 +297,10 @@ export async function seedMaster({ actor }: any = {}) {
     title: "Master résumé (November 2026)",
     reference,
     origin: {
-      text: { file: "resume-context/sources/baseline-page-1.txt", note: "Text layer of the November one-page PDF (same SHA-256 as the reference in resume-context/sources/local-files.json)." },
+      text: { file: "resume-context/sources/baseline-page-1.txt", note: "Archived text layer of the one-page reference PDF." },
       layout: { file: profile().layoutDocx, sha256: sha256(layoutBuf), note: "Editable DOCX layout (Arial, navy headings, right-tab dates); contact line taken from it." },
     },
-    message: "Seeded from the November reference PDF text in the archived editable layout",
+    message: "Seeded from the reference PDF text in the archived editable layout",
   }, actor || "import");
   return { created: true, master: doc.head_revision, content_sha256: doc.head_sha256 };
 }
@@ -280,7 +311,7 @@ const jaccard = (a: Set<string>, b: Set<string>) => { let i = 0; for (const x of
 
 /** Annotate bullets with the library achievement they express: exact historical paragraph provenance when known, otherwise text similarity (≥0.35). */
 async function annotateAchievements(content: any, documentName: string | null) {
-  const lib = JSON.parse(await fsp.readFile(path.join(REPO_ROOT, "resume-drafts", "bullet-library.json"), "utf8"));
+  const lib = JSON.parse(await fsp.readFile(libraryFile(), "utf8"));
   const cands: any[] = [];
   for (const e of lib.experiences) for (const a of e.achievements) {
     const texts = [...a.variants.map((v: any) => v.text), ...(a.draft_wordings || []).map((w: any) => w.text)];
@@ -301,10 +332,10 @@ async function annotateAchievements(content: any, documentName: string | null) {
   }
 }
 
-export async function importSavedResumes({ actor }: any = {}) {
+export async function importSavedResumes({ actor, directory = path.join(inputsRoot(), "resume-drafts") }: any = {}) {
   const results = [];
   for (const family of ["chronological", "engineering-stories"]) {
-    const dir = path.join(REPO_ROOT, "resume-drafts", family);
+    const dir = path.join(directory, family);
     for (const f of (await fsp.readdir(dir)).filter(f => f.endsWith(".docx")).sort()) {
       const stem = f.replace(/\.docx$/, "");
       const label = stem.replace(new RegExp(`^${profile().fileStem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-`), "");
@@ -340,12 +371,13 @@ export async function importListsFile(file: string, opts: any = {}) {
 
 export function findAttachmentLists() {
   const match = profile().listAttachmentMatch;
+  if (demoMode()) return [];
   if (!match) return [];
   const dir = process.env.WORKBENCH_ATTACHMENTS || path.join(process.env.USERPROFILE || "", ".t3", "userdata", "attachments");
   try { return fs.readdirSync(dir).filter(f => f.includes(match)).map(f => path.join(dir, f)); } catch { return []; }
 }
 
-export const RANKING_FILE = path.join(REPO_ROOT, "resume-context", "BULLET-RANKING.md");
+export const rankingFile = () => path.resolve((!demoMode() && process.env.WORKBENCH_RANKING) || path.join(contextDir(), "BULLET-RANKING.md"));
 export const ROLE_LANES: Record<string, string> = { "applied ai": "applied-ai", "backend/api": "backend-api", "backend": "backend-api", "platform": "platform", "product": "product", "tech lead": "tech-lead", "developer tools": "developer-tools" };
 const bandFor = (rank: number) => (rank <= 15 ? "lead" : rank <= 40 ? "supporting" : "selective");
 
@@ -353,7 +385,7 @@ const bandFor = (rank: number) => (rank <= 15 ? "lead" : rank <= 40 ? "supportin
  * Import the bullet ranking (resume-context/BULLET-RANKING.md, maintained by the résumé research thread)
  * into each variant's `ranking` field. Idempotent; reports unknown ids, unranked variants and wording drift.
  */
-export async function importBulletRanking({ file = RANKING_FILE, actor }: any = {}) {
+export async function importBulletRanking({ file = rankingFile(), actor }: any = {}) {
   const text = await fsp.readFile(file, "utf8");
   const fileSha = sha256(text);
   const rows: any[] = [];
@@ -399,7 +431,7 @@ export async function importAll({ actor, lists = true }: any = {}) {
   const out: any = {};
   out.reports = await importReports({ actor });
   out.library = await importBulletLibrary({ actor });
-  if (exists(RANKING_FILE)) out.ranking = await importBulletRanking({ actor });
+  if (exists(rankingFile())) out.ranking = await importBulletRanking({ actor });
   out.master = await seedMaster({ actor });
   out.saved_resumes = await importSavedResumes({ actor });
   if (lists) out.lists = await Promise.all(findAttachmentLists().map(f => importListsFile(f, { actor, mode: "merge" })));

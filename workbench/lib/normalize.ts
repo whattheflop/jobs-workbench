@@ -1,4 +1,4 @@
-// Normalisation for jobs added after the 2026-11-26 report. Imported report jobs keep the
+// Normalisation for jobs added from JSON or the CLI. Imported report jobs keep the
 // dashboard's own normalised index values verbatim (see importers), so filters match exactly.
 
 export const LEVELS = ["Senior", "Staff", "Principal", "Lead", "Manager / Director", "Mid-level", "Junior", "Graduate / Entry", "Distinguished", "Unspecified"];

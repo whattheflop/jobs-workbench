@@ -1,0 +1,37 @@
+[
+  {
+    "board": "SEEK",
+    "listing_id": "demo-platform",
+    "title": "Senior Platform Engineer",
+    "employer": "Demo Relay",
+    "location": "Remote (Australia)",
+    "work_arrangement": "Fully remote",
+    "employment_type": "Permanent",
+    "salary": "$170,000 - $200,000 base + super",
+    "url": "https://example.invalid/platform",
+    "description": "Build reusable deployment tooling and operate a shared platform. Own Python APIs, service registration, incident response and observability. Help product teams adopt containerised deployments."
+  },
+  {
+    "board": "LinkedIn",
+    "listing_id": "demo-api",
+    "title": "Backend Integration Engineer",
+    "employer": "Demo Atlas",
+    "location": "Sydney, NSW",
+    "work_arrangement": "Hybrid",
+    "employment_type": "Contract",
+    "salary": "$900 - $1,050 per day",
+    "url": "https://example.invalid/backend",
+    "description": "Maintain customer-facing APIs, integration contracts and PostgreSQL services. Improve test coverage and support incident triage."
+  },
+  {
+    "board": "Indeed",
+    "listing_id": "demo-tools",
+    "title": "Staff Developer Experience Engineer",
+    "employer": "Demo Beacon",
+    "location": "Melbourne, VIC",
+    "work_arrangement": "Remote-first",
+    "employment_type": "Permanent",
+    "url": "https://example.invalid/developer-tools",
+    "description": "Improve developer productivity through CI/CD, self-service tooling and documented operational practices."
+  }
+]

@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "name": "Morgan Example",
+  "headline": "Software Engineer | Platform & Developer Tools",
+  "contact": [
+    { "text": "morgan@example.invalid", "url": "mailto:morgan@example.invalid" }
+  ],
+  "summary": "Software engineer working on backend services, developer tooling and internal platforms. Builds reliable systems and gives teams the tools to operate them.",
+  "sections": [
+    {
+      "id": "experience",
+      "kind": "experience",
+      "title": "Experience",
+      "entries": [
+        {
+          "id": "sample-labs",
+          "org": "Sample Labs",
+          "title": "Software Engineer",
+          "dates": "2022 - Present",
+          "description": "Fictional service platform for internal Product teams.",
+          "bullets": [
+            { "id": "sample-labs.b1", "text": "Built a Python API for service registration with contract tests and structured logs.", "achievement": "sample-labs/registry", "variant": "registry.backend" },
+            { "id": "sample-labs.b2", "text": "Created deployment templates and wrote runbooks for teams operating containerised services.", "achievement": "sample-labs/deployment", "variant": "deployment.platform" },
+            { "id": "sample-labs.b3", "text": "Added tracing and alerting to the service registry so operators could diagnose failed deployments.", "achievement": "sample-labs/observability", "variant": "observability.platform" }
+          ],
+          "roles": []
+        }
+      ]
+    },
+    {
+      "id": "skills",
+      "kind": "skills",
+      "title": "Skills",
+      "rows": [
+        { "id": "languages", "label": "Languages", "text": "Python, TypeScript, SQL" },
+        { "id": "tools", "label": "Tools", "text": "Docker, PostgreSQL, OpenTelemetry" }
+      ]
+    }
+  ]
+}

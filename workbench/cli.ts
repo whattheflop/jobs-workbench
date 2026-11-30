@@ -11,9 +11,10 @@ import { dataRoot, WorkbenchError } from "./lib/store.ts";
 
 const HELP = `node workbench/cli.ts <group> <command> [args] [--flags]
 Global: --actor NAME (attribution; default $WORKBENCH_ACTOR or profile.json defaultActor), --input FILE|- (JSON body), --json '<json>'
-Data root: $WORKBENCH_DATA (default <repo>/data)
+Data root: $WORKBENCH_DATA (default <repo>/data); --demo selects the isolated demo directory
 
-import all | reports | library | ranking [file.md] | master | saved-resumes | lists <file> [--mode merge|replace] [--force]
+import all | reports [directory] | library [file.json] | ranking [file.md]
+       master [--input resume.json | --docx workbench-export.docx] | saved-resumes [directory] | lists <file> [--mode merge|replace] [--force]
        jobs <file.json> [--board B] [--round R]   (array or {board, jobs:[...]}) | report-dir <dir> [--round R]
 tailor build --job ID [--rebuild] | tailor shortlist [--rebuild]   assemble job résumés from the library (explicit; assigns only unassigned jobs)
 tailor fit --job ID [--ref REF]                                    the posting's requirement themes and what a résumé covers
@@ -42,6 +43,7 @@ function parseArgs(argv: string[]) {
   const pos: string[] = [], flags: any = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === "--demo") continue;
     if (a === "-m") { flags.message = argv[++i]; continue; }
     if (a.startsWith("--")) {
       const k = a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -70,11 +72,14 @@ async function main() {
     case "info": return { data_root: dataRoot(), wordcraft: res.WORDCRAFT, wordcraft_version: await res.wordcraftVersion() };
     case "import":
       if (cmd === "all") return imp.importAll({ actor });
-      if (cmd === "reports") return imp.importReports({ actor });
-      if (cmd === "library") return imp.importBulletLibrary({ actor });
+      if (cmd === "reports") return imp.importReports({ actor, dir: a1 });
+      if (cmd === "library") return imp.importBulletLibrary({ file: a1 });
       if (cmd === "ranking") return imp.importBulletRanking({ actor, ...(a1 ? { file: a1 } : {}) });
-      if (cmd === "master") return imp.seedMaster({ actor });
-      if (cmd === "saved-resumes") return imp.importSavedResumes({ actor });
+      if (cmd === "master") {
+        if (flags.input || flags.json || flags.docx) return imp.importMaster({ content: body(flags), docx: flags.docx && need(flags.docx, "DOCX file"), actor });
+        return imp.seedMaster({ actor });
+      }
+      if (cmd === "saved-resumes") return imp.importSavedResumes({ actor, directory: a1 });
       if (cmd === "jobs") return core.importJobsBatch(JSON.parse(fs.readFileSync(need(a1, "file"), "utf8")), { actor, board: flags.board, round: flags.round });
       if (cmd === "report-dir") return core.importReportDir(need(a1, "directory"), { actor, round: flags.round });
       if (cmd === "lists") return imp.importListsFile(need(a1, "file"), { actor, mode: flags.mode || "merge", force: bool(flags.force) });

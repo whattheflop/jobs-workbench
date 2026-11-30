@@ -175,7 +175,7 @@ export async function exportLists() {
     if (st.stretch) stretch.push(row);
     if (st.hidden) hidden.push(row);
   }
-  return { report_date: "2026-11-27", exported_at: nowIso(), contract_discount_percent: settings.contract_discount_percent, shortlist, stretch, hidden };
+  return { schema: 1, exported_at: nowIso(), contract_discount_percent: settings.contract_discount_percent, shortlist, stretch, hidden };
 }
 
 // ---------------- settings ----------------

@@ -14,3 +14,8 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local demo and workspace configuration
+/.workbench-demo/
+/.env
+/.env.*

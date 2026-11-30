@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "usage": "Fictional evidence and wording for the demo workspace.",
+  "experiences": [
+    {
+      "id": "sample-labs",
+      "organisation_or_project": "Sample Labs",
+      "title": "Software Engineer",
+      "dates": "2022 - Present",
+      "achievements": [
+        {
+          "id": "registry",
+          "evidence": "Fictional design record for the service registry.",
+          "variants": [
+            { "id": "registry.backend", "text": "Built a Python API for service registration with contract tests and structured logs.", "target": "backend-api" },
+            { "id": "registry.platform", "text": "Created a Python service registry and added contract tests to keep platform integrations consistent.", "target": "platform" }
+          ]
+        },
+        {
+          "id": "deployment",
+          "evidence": "Fictional deployment template and runbook.",
+          "variants": [
+            { "id": "deployment.platform", "text": "Created deployment templates and wrote runbooks for teams operating containerised services.", "target": "platform" },
+            { "id": "deployment.tools", "text": "Gave developers reusable deployment templates and documented how to diagnose failed releases.", "target": "developer-tools" }
+          ]
+        },
+        {
+          "id": "observability",
+          "evidence": "Fictional tracing and monitoring design note.",
+          "variants": [
+            { "id": "observability.platform", "text": "Added tracing and alerting to the service registry so operators could diagnose failed deployments.", "target": "platform" }
+          ]
+        }
+      ]
+    }
+  ],
+  "shortlist_presets": [],
+  "documents": {},
+  "evidence_sources": {}
+}

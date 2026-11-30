@@ -9,7 +9,8 @@
 </head>
 <body>
 <header class="top">
-  <strong class="brand">Jobs workbench</strong>
+  <strong class="brand">Jobs Workbench</strong>
+  <span id="demo-mode" class="pill">Demo workspace</span>
   <nav class="tabs" id="tabs" aria-label="Sections">
     <button data-tab="jobs" aria-pressed="true">Jobs</button>
     <button data-tab="applications" aria-pressed="false">Applications</button>
@@ -18,7 +19,7 @@
     <button data-tab="queue" aria-pressed="false">Agent queue</button>
     <button data-tab="activity" aria-pressed="false">Activity</button>
   </nav>
-  <label class="actor">Acting as <input id="actor" size="10" autocomplete="off"></label>
+  <label class="actor">Acting as <input id="actor" size="10" placeholder="Name" autocomplete="off"></label>
   <span id="conn" class="conn" role="status">connecting…</span>
 </header>
 <div id="problems-banner" class="banner warn" hidden></div>

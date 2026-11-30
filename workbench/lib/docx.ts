@@ -1,4 +1,4 @@
-// Structured résumé <-> DOCX in the November one-page layout (Arial, navy headings, right-tab dates).
+// Structured résumé <-> DOCX in the one-page layout (Arial, navy headings, right-tab dates).
 import fs from "node:fs";
 import path from "node:path";
 import { readZip, writeZip } from "./zip.ts";

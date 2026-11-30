@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { platform } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -13,7 +14,9 @@ import { buildDocx, resumeLines } from "./docx.ts";
 import { getJob, getJobState, setJobState, createAction, paths as corePaths, listLibrary } from "./core.ts";
 
 const run = promisify(execFile);
-export const WORDCRAFT = process.env.WORDCRAFT_CLI || "C:/Program Files/ArtCraft/WordCraft/wordcraft-cli.exe";
+const installedWordCraft = "C:/Program Files/ArtCraft/WordCraft/wordcraft-cli.exe";
+export const WORDCRAFT = process.env.WORDCRAFT_CLI ||
+  (platform() === "win32" && exists(installedWordCraft) ? installedWordCraft : "wordcraft-cli");
 export const MASTER = "master";
 export const KINDS = ["master", "library", "draft"];
 
@@ -184,6 +187,7 @@ export async function resolveJobResume(jobId: string) {
     const d = await getDoc(st.assigned_doc).catch(() => null);
     if (d) return { job: jobId, doc: d.id, kind: d.kind, revision: d.head_revision, implicit: false, assigned_by: lastAssign(st) };
   }
+  if (!exists(docFile(MASTER))) return { job: jobId, doc: null, kind: null, revision: null, implicit: true, note: "Set up a master r?sum? with the CLI." };
   const m = await getDoc(MASTER);
   return { job: jobId, doc: MASTER, kind: "master", revision: m.head_revision, implicit: true, note: "No résumé assigned; resolves to the master by reference." };
 }
@@ -547,7 +551,7 @@ export async function requestTailoring({ job, doc, instructions, actor }: any = 
   ];
   return createAction({
     type: "tailor-resume", title: `Tailor résumé for ${j.normalized.employer} – ${j.normalized.title}`,
-    instructions: (instructions ? instructions.trim() + "\n\n" : "") + "Use only evidence-backed bullets (library variants, historical wordings or new text whose evidence you cite). Keep the one-page November layout. Do not change the master. Submit changes as a proposal; do not patch the draft directly. See workbench/AGENTS.md.\n" + steps.map((s, i) => `${i + 1}. ${s}`).join("\n"),
+    instructions: (instructions ? instructions.trim() + "\n\n" : "") + "Use only evidence-backed bullets (library variants, historical wordings or new text whose evidence you cite). Keep the one-page layout. Do not change the master. Submit changes as a proposal; do not patch the draft directly. See workbench/AGENTS.md.\n" + steps.map((s, i) => `${i + 1}. ${s}`).join("\n"),
     target, inputs: { job: j.id, doc: doc || null, job_description_sha256: j.description_sha256 }, priority: 3, actor,
   });
 }

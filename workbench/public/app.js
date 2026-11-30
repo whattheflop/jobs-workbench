@@ -262,7 +262,7 @@ function detailHtml(j) {
       ${d.role_tags ? `<p class="meta">Role tag: ${esc(d.role_tags.record.disposition)} · ${esc((d.role_tags.record.tags || []).join(", "))} — ${esc(d.role_tags.record.reason)}</p>` : ""}</div>
     <div class="stack">
       <div class="side-box">
-        <div class="box-head"><h4>Résumé</h4><span class="meta">${resolved.implicit ? `Master by reference · <code>${esc(resolved.revision)}</code>` : `Assigned · <code>${esc(resolved.revision)}</code>`}</span></div>
+        <div class="box-head"><h4>Résumé</h4><span class="meta">${resolved.revision === null ? "No master yet" : resolved.implicit ? `Master by reference · <code>${esc(resolved.revision)}</code>` : `Assigned · <code>${esc(resolved.revision)}</code>`}</span></div>
         ${resolved.implicit ? "" : `<p class="assigned"><b>${esc(assignedDoc?.title || resolved.doc)}</b></p>`}
         <div class="row nowrap"><select class="compact grow" data-key="as:${esc(j.id)}" data-assign-select="${esc(j.id)}" aria-label="Saved résumé or draft to assign"><option value="">Assign a saved résumé or draft…</option>${docOptions}</select><button type="button" class="small" data-assign="${esc(j.id)}">Assign</button></div>
         <div class="row"><button type="button" class="primary small" data-start-draft="${esc(j.id)}">Start draft from master</button><button type="button" class="small" data-build-draft="${esc(j.id)}">Build from library</button>${st.assigned_doc ? `<button type="button" class="small" data-open-doc="${esc(st.assigned_doc)}">Open</button><button type="button" class="small" data-unassign="${esc(j.id)}" title="Back to the master by reference">Clear</button>` : ""}</div>
@@ -388,7 +388,7 @@ function setupJobs() {
       const doc = await api("GET", "/api/docs/" + encodeURIComponent(built.doc));
       S.docs.set(doc.id, doc);
       UI.detail.delete(id);
-      toast(built.skipped ? "Opened " + built.revision : "Built " + built.revision + " locally");
+      toast(built.skipped ? "Opened " + built.revision : "Built " + built.revision + (built.page_fit === "renderer-unavailable" ? " ? page fit unverified" : " locally"));
       return openDoc(doc.id);
     }
     if (t.closest("[data-start-draft]")) {
@@ -1033,7 +1033,7 @@ function appSideHtml(rows, sel) {
   const F = UI.appFilter || "all";
   const count = (k) => rows.filter(r => k === "all" || r.stage === k).length;
   const shown = appShown(rows);
-  return `<div class="apps-side-head"><h2>Applications</h2><span class="meta">${rows.length} jobs</span></div>
+  return `<div class="apps-side-head"><h2>Applications</h2><span class="meta">${rows.length} job${rows.length === 1 ? "" : "s"}</span></div>
     <input type="search" class="compact" data-key="app-q" data-app-q placeholder="Filter by title, employer…" value="${esc(UI.appQuery || "")}">
     <div class="app-filters">${[["all", "All"], ["review", "To review"], ["ready", "Reviewed"], ["used", "Used"], ["no-resume", "None"]].map(([k, l]) => `<button type="button" class="small" data-app-filter="${k}" aria-pressed="${F === k}">${l} ${count(k)}</button>`).join("")}</div>
     ${count("no-resume") ? `<button type="button" class="small" data-app-build-missing>Build ${count("no-resume")} missing from library</button>` : ""}
@@ -1074,7 +1074,7 @@ function appAdHtml(r) {
 UI.appRender = new Map();
 function ensureAppRender(doc) {
   const sha = doc.working.content_sha256, cur = UI.appRender.get(doc.id);
-  if (cur && (cur.sha === sha || cur.loading === sha)) return;
+  if (cur && (cur.sha === sha || cur.loading === sha || cur.failedSha === sha)) return;
   UI.appRender.set(doc.id, { ...(cur || {}), loading: sha });
   clearTimeout(ensureAppRender.t);
   ensureAppRender.t = setTimeout(async () => {
@@ -1082,7 +1082,7 @@ function ensureAppRender(doc) {
       const r = await api("POST", "/api/render", { ref: doc.id + "@working" });
       const now = S.docs.get(doc.id);
       UI.appRender.set(doc.id, { sha: r.content_sha256, r, loading: now && now.working.content_sha256 !== r.content_sha256 ? null : undefined });
-    } catch (e) { UI.appRender.set(doc.id, { ...(UI.appRender.get(doc.id) || {}), loading: undefined, error: e.message }); }
+    } catch (e) { UI.appRender.set(doc.id, { ...(UI.appRender.get(doc.id) || {}), loading: undefined, failedSha: sha, error: e.message }); }
     if (UI.tab === "applications") renderApplications();
   }, cur ? 500 : 0);
 }
@@ -1103,7 +1103,7 @@ function appPageHtml(doc) {
 }
 function appResumeHtml(r) {
   const { j, doc } = r;
-  if (!doc) return `<div class="apps-pane-body"><h3>No résumé assigned</h3><p class="meta">This job resolves to the master by reference. Build one from your ranked library bullets (it starts from the master, stays on one page and is assigned to this job), or use the master as it is.</p>
+  if (!doc) return `<div class="apps-pane-body"><h3>No résumé assigned</h3><p class="meta">This job resolves to the master by reference. Build a targeted draft from the evidence library, start an editable copy, or use the master as it is.</p>
     <div class="row"><button type="button" class="primary" data-app-act="build">Build from library</button><button type="button" data-app-act="master-pdf">Download master PDF</button><button type="button" data-app-act="start-draft">Blank draft from master</button></div></div>`;
   const mode = UI.appMode || "doc";
   const gen = doc.generation;
@@ -1359,8 +1359,9 @@ function appDocHtml(doc, r) {
     </div>`).join("")}`;
   };
   const conflicts = [...UI.conflicts.keys()].filter(k => UI.pending.get(k)?.doc === doc.id).length;
-  const rr = UI.appRender.get(doc.id)?.r;
-  const fitNote = !rr ? '<span class="meta">checking page fit…</span>' : rr.content_sha256 !== doc.working.content_sha256 ? '<span class="meta">re-checking page fit…</span>' : rr.one_page ? '<span class="pill ok">fits one page</span>' : `<span class="pill warn">runs to ${rr.page_count} pages</span>`;
+  const render = UI.appRender.get(doc.id);
+  const rr = render?.r;
+  const fitNote = render?.failedSha === doc.working.content_sha256 ? '<span class="meta">Page fit unavailable</span>' : !rr ? '<span class="meta">checking page fit…</span>' : rr.content_sha256 !== doc.working.content_sha256 ? '<span class="meta">re-checking page fit…</span>' : rr.one_page ? '<span class="pill ok">fits one page</span>' : `<span class="pill warn">runs to ${rr.page_count} pages</span>`;
   const props = marks.list.length ? `<div class="dv-props">${marks.list.map(p => `<div class="dv-prop" data-prop-card="${esc(p.id)}"><div><b>${esc(p.author)}</b> suggests: ${esc(p.message || "(no message)")} <span class="meta">${p.ops.length} change${p.ops.length > 1 ? "s" : ""} · ${new Date(p.created_at).toLocaleString("en-AU")}</span></div>
       <div class="row"><button type="button" class="small" data-prop="preview" data-id="${esc(p.id)}">Preview page</button><button type="button" class="small primary" data-prop="accept" data-id="${esc(p.id)}">Accept</button><button type="button" class="small" data-prop="accept-commit" data-id="${esc(p.id)}">Accept &amp; commit</button><button type="button" class="small danger" data-prop="reject" data-id="${esc(p.id)}">Reject</button></div></div>`).join("")}</div>` : "";
   const fit = fitFor(r.j.id, doc);

@@ -12,7 +12,7 @@ import * as imp from "./lib/importers.ts";
 import * as tailor from "./lib/tailor.ts";
 import * as letters from "./lib/letters.ts";
 import * as fit from "./lib/fit.ts";
-import { dataRoot, p, rel, WorkbenchError, REPO_ROOT, randomId, sha256, actorOf } from "./lib/store.ts";
+import { dataRoot, p, rel, WorkbenchError, contextDir, demoMode, ensureDir, randomId, sha256, actorOf } from "./lib/store.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT || process.env.WORKBENCH_PORT || 4317);
@@ -298,13 +298,14 @@ const server = http.createServer(async (req, resp) => {
     if ((m = url.pathname.match(/^\/files\/renders\/([0-9a-f]{24})\/([a-z0-9-]+\.(png|pdf|docx))$/))) return sendFile(resp, inside(p("renders"), `${m[1]}/${m[2]}`), url.searchParams.get("download") || undefined);
     if ((m = url.pathname.match(/^\/files\/exports\/([A-Za-z0-9-]+)\/([A-Za-z0-9@._-]+)$/))) return sendFile(resp, inside(p("exports"), `${m[1]}/${m[2]}`), m[2]);
     if ((m = url.pathname.match(/^\/files\/resumes\/([a-z0-9-]+)\/(originals|reference)\/([A-Za-z0-9._-]+)$/))) return sendFile(resp, inside(p("resumes"), `${m[1]}/${m[2]}/${m[3]}`));
-    if ((m = url.pathname.match(/^\/files\/context\/([A-Za-z0-9._-]+\.(md|json))$/))) return sendFile(resp, inside(path.join(REPO_ROOT, "resume-context"), m[1]));
+    if ((m = url.pathname.match(/^\/files\/context\/([A-Za-z0-9._-]+\.(md|json))$/))) return sendFile(resp, inside(contextDir(), m[1]));
     if (url.pathname === "/" || url.pathname === "/index.html") {
       // version static assets per server start + file mtime so browsers never run a stale app.js
       const v = async (f: string) => EPOCH + "-" + Math.round((await fsp.stat(path.join(PUBLIC, f))).mtimeMs).toString(36);
       const html = (await fsp.readFile(path.join(PUBLIC, "index.html"), "utf8"))
         .replace('src="/app.js"', `src="/app.js?v=${await v("app.js")}"`).replace('href="/styles.css"', `href="/styles.css?v=${await v("styles.css")}"`);
-      resp.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); resp.end(html); return;
+      const page = demoMode() ? html.replace("<body>", '<body data-workspace="demo">') : html;
+      resp.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); resp.end(page); return;
     }
     if ((m = url.pathname.match(/^\/(app\.js|styles\.css|icon\.svg)$/))) return sendFile(resp, path.join(PUBLIC, m[1]));
     if (process.env.WORKBENCH_TEST === "1" && (m = url.pathname.match(/^\/__test\/(ui-smoke|parity)\.js$/))) return sendFile(resp, path.join(path.dirname(fileURLToPath(import.meta.url)), "test", m[1] + ".js"));
@@ -327,13 +328,21 @@ const server = http.createServer(async (req, resp) => {
 });
 
 async function main() {
-  if (process.argv.includes("--import") || !fs.existsSync(p("resumes", "master", "doc.json"))) {
+  if (demoMode()) {
+    const { initializeDemo } = await import("./lib/demo.ts");
+    await initializeDemo();
+  } else if (process.argv.includes("--import") ||
+      (!fs.existsSync(p("resumes", "master", "doc.json")) && fs.existsSync(path.join(imp.reportDir(), "job-search.html")))) {
     console.log("Importing existing data into", dataRoot());
     const r = await imp.importAll({ actor: "import" });
     console.log(`  jobs ${r.reports.counts.total}, variants ${r.library.variants}, saved résumés ${r.saved_resumes.length}, master ${r.master.master}`);
   }
+  ensureDir(dataRoot());
   await fullScan(true);
   startWatcher();
-  server.listen(PORT, HOST, () => console.log(`Workbench: http://${HOST}:${PORT}/  (data: ${dataRoot()}, ${index.size} files indexed, ${problems.size} problems)`));
+  server.listen(PORT, HOST, () => {
+    const address = server.address();
+    if (address && typeof address !== "string") console.log("Workbench: http://" + HOST + ":" + address.port + "/");
+  });
 }
 main().catch((e) => { console.error(e); process.exit(1); });

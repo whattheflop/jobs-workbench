@@ -1,0 +1,11 @@
+{
+  "name": "Morgan Example",
+  "fileStem": "Morgan-Example",
+  "defaultActor": "editor",
+  "homeCity": "",
+  "defaultTitle": "Software Engineer",
+  "aiTitle": "Software Engineer",
+  "rangeSentence": "",
+  "themeTerms": {},
+  "metricRules": []
+}
