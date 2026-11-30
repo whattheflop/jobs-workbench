@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   p, rel, readJson, writeJson, createExclusive, updateJson, listJson, jsonText, withLock, ensureDir,
-  WorkbenchError, nowIso, sha256, hashJson, randomId, slug, actorOf, exists,
+  WorkbenchError, nowIso, sha256, hashJson, randomId, slug, actorOf, exists, profile,
 } from "./store.ts";
 import { buildDocx, resumeLines } from "./docx.ts";
 import { getJob, getJobState, setJobState, createAction, paths as corePaths, listLibrary } from "./core.ts";
@@ -161,12 +161,18 @@ export async function branchDoc({ from = MASTER, revision, title, forJob, actor,
     generation: { mode: "manual", live_model_call: false, note: "Copied unchanged from the base revision. Edits are manual or by agents through the CLI/API." },
   }, src.content, `Branched from ${src.revision}`, actor);
   let assignment: any = { action: "none" };
-  if (job && assign !== "none") {
+  while (job && assign !== "none") {
     const st = await getJobState(job.id);
     if (!st.assigned_doc || assign === "replace") {
-      await setJobState(job.id, { assigned_doc: newId, reason: st.assigned_doc ? `draft started for this job (replaced ${st.assigned_doc})` : "draft explicitly started for this job" }, { actor });
+      try {
+        await setJobState(job.id, { assigned_doc: newId, reason: st.assigned_doc ? `draft started for this job (replaced ${st.assigned_doc})` : "draft explicitly started for this job" }, { actor, expectRev: st.rev });
+      } catch (e) {
+        if (e.code === "conflict") continue;
+        throw e;
+      }
       assignment = { action: st.assigned_doc ? "replaced" : "assigned", previous: st.assigned_doc || null };
     } else assignment = { action: "kept", current: st.assigned_doc, note: `Job stays assigned to ${st.assigned_doc}; pass assign=replace to switch.` };
+    break;
   }
   return { ...doc, assignment };
 }
@@ -301,33 +307,46 @@ export function applyOps(content: Resume, ops: any[]) {
  * Apply ops to a document's working copy under a cross-process lock. Fine-grained `expect` values let
  * concurrent writers touch different fields without conflicts; expectRev gives whole-document CAS.
  */
-export async function patchDoc(id: string, ops: any[], { actor, expectRev, commit, message }: any = {}) {
+export async function patchDoc(id: string, ops: any[], { actor, expectRev, commit, message, generation, base }: any = {}) {
   if (!Array.isArray(ops) || !ops.length) throw new WorkbenchError("bad_request", "ops array required");
-  const res = await updateJson(docFile(safeDoc(id)), (doc) => {
+  let revision = null;
+  let changed = false;
+  const res = await updateJson(docFile(safeDoc(id)), async (doc) => {
     const content = applyOps(doc.working.content, ops);
     const sha = contentHash(content);
-    if (sha === doc.working.content_sha256) return undefined;
-    doc.working = { content, content_sha256: sha, base_revision: doc.working.base_revision, edited_by: actorOf(actor), edited_at: nowIso() };
-    return doc;
+    changed = sha !== doc.working.content_sha256;
+    if (changed) doc.working = { content, content_sha256: sha, base_revision: doc.working.base_revision, edited_by: actorOf(actor), edited_at: nowIso() };
+    if (commit) revision = await writeRevision(doc, actor, message);
+    if (generation) doc.generation = generation;
+    if (base) doc.base = base;
+    if (changed || revision || generation || base) return doc;
   }, { expectRev, actor: actorOf(actor) });
-  let committed = null;
-  if (commit) committed = await commitDoc(id, { actor, message });
-  return { doc: res.record, changed: res.changed, created_ids: ops.filter(o => o.created_id).map(o => o.created_id), committed };
+  const committed = commit ? { doc: res.record, revision: revision && revisionSummary(revision), changed: Boolean(revision) } : null;
+  return { doc: res.record, changed, created_ids: ops.filter(o => o.created_id).map(o => o.created_id), committed };
+}
+
+function revisionSummary({ content, ...meta }) { return meta; }
+
+async function writeRevision(doc, actor, message) {
+  if (doc.working.content_sha256 === doc.head_sha256) return null;
+  const n = doc.head + 1;
+  const r = { id: revisionId(doc.id, n), doc: doc.id, n, parent: doc.head_revision, content_sha256: doc.working.content_sha256, message: message || "Edit", author: actorOf(actor), created_at: nowIso(), content: doc.working.content };
+  if (!(await createExclusive(revFile(doc.id, n), jsonText(r)))) throw new WorkbenchError("conflict", "Revision file already exists: " + r.id);
+  doc.head = n;
+  doc.head_revision = r.id;
+  doc.head_sha256 = r.content_sha256;
+  doc.working.base_revision = r.id;
+  return r;
 }
 
 /** Commit the working copy as a new immutable revision (no-op if identical to head). */
 export async function commitDoc(id: string, { actor, message, expectRev }: any = {}) {
   let revision = null;
   const res = await updateJson(docFile(safeDoc(id)), async (doc) => {
-    if (doc.working.content_sha256 === doc.head_sha256) return undefined;
-    const n = doc.head + 1;
-    const r = { id: revisionId(id, n), doc: id, n, parent: doc.head_revision, content_sha256: doc.working.content_sha256, message: message || "Edit", author: actorOf(actor), created_at: nowIso(), content: doc.working.content };
-    if (!(await createExclusive(revFile(id, n), jsonText(r)))) throw new WorkbenchError("conflict", "Revision file already exists: " + r.id);
-    revision = r;
-    doc.head = n; doc.head_revision = r.id; doc.head_sha256 = r.content_sha256; doc.working.base_revision = r.id;
-    return doc;
+    revision = await writeRevision(doc, actor, message);
+    if (revision) return doc;
   }, { expectRev, actor: actorOf(actor) });
-  return { doc: res.record, revision: revision ? (({ content, ...m }) => m)(revision) : null, changed: res.changed };
+  return { doc: res.record, revision: revision && revisionSummary(revision), changed: res.changed };
 }
 
 /** Replace the working copy with a committed revision (discard working edits / restore history). */
@@ -461,8 +480,8 @@ export async function exportRevision(ref: string, { formats = ["pdf", "docx"], j
   const dir = p("exports", id);
   ensureDir(dir);
   let label = r.doc;
-  let base = `Candidate-Name-${label}-r${r.revision.split("@r")[1]}`;
-  if (jobs.length) { try { const j0 = await getJob(jobs[0]); const emp = j0.normalized.employer.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40); base = `Candidate-Name-Resume-${emp}`; } catch {} }
+  let base = `${profile().fileStem}-${label}-r${r.revision.split("@r")[1]}`;
+  if (jobs.length) { try { const j0 = await getJob(jobs[0]); const emp = j0.normalized.employer.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40); base = `${profile().fileStem}-Resume-${emp}`; } catch {} }
   const files = [];
   for (const f of formats) {
     if (!["pdf", "docx"].includes(f)) throw new WorkbenchError("bad_request", "formats: pdf, docx");
@@ -524,7 +543,7 @@ export async function requestTailoring({ job, doc, instructions, actor }: any = 
     `Read evidence: resume-context/BRIEFING.md, resume-context/EVIDENCE.md and ${cli} library list`,
     `Check your ops: ${cli} docs propose <draft> --input ops.json --dry-run (shows diff and metric lint without saving)`,
     `Submit for review: ${cli} docs propose <draft> --input ops.json -m "why" --action <action> --actor <agent> (ops carry expect values)`,
-    `Complete: ${cli} actions complete <action> --agent <agent> --input result.json with {"proposal": "<prop-id>", "summary": "..."}. the owner previews the rendered page and accepts or rejects it.`,
+    `Complete: ${cli} actions complete <action> --agent <agent> --input result.json with {"proposal": "<prop-id>", "summary": "..."}. The owner previews the rendered page and accepts or rejects it.`,
   ];
   return createAction({
     type: "tailor-resume", title: `Tailor résumé for ${j.normalized.employer} – ${j.normalized.title}`,

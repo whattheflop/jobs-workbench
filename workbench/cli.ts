@@ -10,7 +10,7 @@ import * as letters from "./lib/letters.ts";
 import { dataRoot, WorkbenchError } from "./lib/store.ts";
 
 const HELP = `node workbench/cli.ts <group> <command> [args] [--flags]
-Global: --actor NAME (attribution; default $WORKBENCH_ACTOR or "editor"), --input FILE|- (JSON body), --json '<json>'
+Global: --actor NAME (attribution; default $WORKBENCH_ACTOR or profile.json defaultActor), --input FILE|- (JSON body), --json '<json>'
 Data root: $WORKBENCH_DATA (default <repo>/data)
 
 import all | reports | library | ranking [file.md] | master | saved-resumes | lists <file> [--mode merge|replace] [--force]

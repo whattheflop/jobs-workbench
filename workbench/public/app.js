@@ -19,7 +19,7 @@ const UI = {
   tab: lsGet("wb.tab", "jobs"), view: "browse", page: 0, open: new Set(), detail: new Map(),
   doc: lsGet("wb.doc", "master"), pending: new Map(), conflicts: new Map(), preview: null, previewFor: null,
 };
-const actor = () => ($("#actor").value.trim() || "editor");
+const actor = () => ($("#actor").value.trim() || "me");
 
 // ---------------- API ----------------
 async function api(method, url, body) {
@@ -265,7 +265,7 @@ function detailHtml(j) {
         <div class="box-head"><h4>Résumé</h4><span class="meta">${resolved.implicit ? `Master by reference · <code>${esc(resolved.revision)}</code>` : `Assigned · <code>${esc(resolved.revision)}</code>`}</span></div>
         ${resolved.implicit ? "" : `<p class="assigned"><b>${esc(assignedDoc?.title || resolved.doc)}</b></p>`}
         <div class="row nowrap"><select class="compact grow" data-key="as:${esc(j.id)}" data-assign-select="${esc(j.id)}" aria-label="Saved résumé or draft to assign"><option value="">Assign a saved résumé or draft…</option>${docOptions}</select><button type="button" class="small" data-assign="${esc(j.id)}">Assign</button></div>
-        <div class="row"><button type="button" class="primary small" data-start-draft="${esc(j.id)}">Start draft from master</button>${st.assigned_doc ? `<button type="button" class="small" data-open-doc="${esc(st.assigned_doc)}">Open</button><button type="button" class="small" data-unassign="${esc(j.id)}" title="Back to the master by reference">Clear</button>` : ""}</div>
+        <div class="row"><button type="button" class="primary small" data-start-draft="${esc(j.id)}">Start draft from master</button><button type="button" class="small" data-build-draft="${esc(j.id)}">Build from library</button>${st.assigned_doc ? `<button type="button" class="small" data-open-doc="${esc(st.assigned_doc)}">Open</button><button type="button" class="small" data-unassign="${esc(j.id)}" title="Back to the master by reference">Clear</button>` : ""}</div>
         ${drafts.length ? `<p class="meta">Drafts: ${drafts.map(x => `<a href="#" data-open-doc="${esc(x.id)}">${esc(x.title)}</a>`).join(", ")}</p>` : ""}
         <details class="mini"><summary>Request agent tailoring</summary>
           <textarea rows="2" class="compact" data-key="tr:${esc(j.id)}" data-tailor-text="${esc(j.id)}" placeholder="Instructions, e.g. emphasise API integration">${esc(UI.pending.get("tr:" + j.id) || "")}</textarea>
@@ -382,6 +382,15 @@ function setupJobs() {
     if (t.closest("[data-note-resolve],[data-note-reply],[data-note-edit]")) { await noteAction(t); return; }
     if (t.closest("[data-assign]")) { const doc = $(`[data-assign-select="${CSS.escape(id)}"]`).value; if (!doc) return toast("Choose a résumé first", true); await api("POST", `/api/jobs/${encodeURIComponent(id)}/assign`, { doc }); UI.detail.delete(id); renderJobs({ preserve: true }); return toast("Assigned"); }
     if (t.closest("[data-unassign]")) { await api("POST", `/api/jobs/${encodeURIComponent(id)}/assign`, { doc: null }); UI.detail.delete(id); renderJobs({ preserve: true }); return; }
+    if (t.closest("[data-build-draft]")) {
+      toast("Building from the evidence library and rendering with WordCraft?");
+      const built = await api("POST", "/api/tailor", { job: id });
+      const doc = await api("GET", "/api/docs/" + encodeURIComponent(built.doc));
+      S.docs.set(doc.id, doc);
+      UI.detail.delete(id);
+      toast(built.skipped ? "Opened " + built.revision : "Built " + built.revision + " locally");
+      return openDoc(doc.id);
+    }
     if (t.closest("[data-start-draft]")) {
       const st = jobState(id);
       let assign = "if-unassigned";
@@ -541,7 +550,7 @@ function docListHtml() {
     <button type="button" data-new-draft>+ New draft from master</button>
     <h4>Saved library (${lib.length}, unassigned)</h4>${lib.map(btn).join("")}
     ${archived.length ? `<details><summary class="meta">Archived (${archived.length})</summary>${archived.map(btn).join("")}</details>` : ""}
-    <h4>Reference</h4><a href="/files/resumes/master/reference/reference-resume.pdf" target="_blank">November reference PDF</a><br>
+    <h4>Reference</h4>${S.docs.get("master")?.origin?.reference?.file ? `<a href="/files/resumes/master/${esc(S.docs.get("master").origin.reference.file)}" target="_blank">Original reference PDF</a><br>` : ""}
     <a href="/files/context/BRIEFING.md" target="_blank">Tailoring brief</a> · <a href="/files/context/EVIDENCE.md" target="_blank">Evidence</a>`;
 }
 function previewHtml(doc) {
@@ -953,7 +962,7 @@ function renderQueue() {
     ${["pending", "claimed"].includes(a.state) ? `<button type="button" class="danger" data-q="cancel" data-id="${esc(a.id)}">Cancel</button>` : `<button type="button" data-q="reopen" data-id="${esc(a.id)}">Reopen</button>`}
     ${a.inputs?.doc ? `<button type="button" data-open-doc="${esc(a.inputs.doc)}">Open draft</button>` : ""}</div></div>`;
   root.innerHTML = `<div class="panel"><h2>Agent queue</h2><p class="meta">File-backed actions in <code>data/actions/</code>. Agents use <code>node workbench/cli.ts actions claim-next --agent NAME</code>; claims are exclusive with a lease and idempotent for the same agent.</p>
-    <div class="stack"><textarea rows="2" data-key="q:new" data-qnew placeholder="Instruction for agents (e.g. find more Brisbane staff roles)">${esc(UI.pending.get("q:new") || "")}</textarea><div class="row"><select data-qtype><option value="instruction">Instruction</option><option value="discover-jobs">Discover / import jobs</option><option value="write-bullets">Write evidence-backed bullets</option></select><button type="button" data-qcreate>Queue</button></div></div></div>
+    <div class="stack"><textarea rows="2" data-key="q:new" data-qnew placeholder="Instruction for agents (e.g. find more staff-level backend roles)">${esc(UI.pending.get("q:new") || "")}</textarea><div class="row"><select data-qtype><option value="instruction">Instruction</option><option value="discover-jobs">Discover / import jobs</option><option value="write-bullets">Write evidence-backed bullets</option></select><button type="button" data-qcreate>Queue</button></div></div></div>
     ${["pending", "claimed", "completed", "cancelled"].map(s => `<div class="panel"><h3>${s[0].toUpperCase() + s.slice(1)} (${by(s).length})</h3>${by(s).map(card).join("") || '<p class="meta">None</p>'}</div>`).join("")}`;
   restore(root, st);
 }
@@ -1235,7 +1244,7 @@ function setupApplications() {
     const r = appSel(); if (!r) return;
     const { j, doc } = r; const jobId = j.id;
     const act = b.dataset.appAct;
-    if (act === "build") { toast("Building from the library…"); const x = await api("POST", "/api/tailor", { job: jobId }); return toast(`Built ${x.revision}: ${x.pages} page, ${x.proposed_used.length} proposed bullet(s)`); }
+    if (act === "build") { toast("Building from the library…"); const x = await api("POST", "/api/tailor", { job: jobId }); return toast(x.skipped ? "Existing draft: " + x.revision : `Built ${x.revision}: ${x.pages} page, ${x.proposed_used.length} proposed bullet(s)`); }
     if (act === "master-pdf") return exportFor(jobId, S.docs.get("master").head_revision, "pdf");
     if (act === "start-draft") { const d = await api("POST", "/api/docs", { from: "master", forJob: jobId, assign: "if-unassigned", title: `${j.employer} – ${j.title}` }); S.docs.set(d.id, d); return toast("Draft started and assigned"); }
     if (!doc) return;
@@ -2204,7 +2213,7 @@ function switchTab(tab) {
 }
 async function boot() {
   const ht = location.hash.match(/tab=(\w+)/); if (ht) UI.tab = ht[1];
-  $("#actor").value = lsGet("wb.actor", "editor");
+  $("#actor").value = lsGet("wb.actor", "");
   $("#actor").addEventListener("change", () => lsSet("wb.actor", actor()));
   $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) switchTab(b.dataset.tab); });
   setupJobs(); setupResumes(); setupResumes($("#view-applications")); setupLibrary(); setupQueue(); setupApplications(); setupDocView(); setupLetters(); setupChooser();

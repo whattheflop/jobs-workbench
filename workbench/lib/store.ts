@@ -148,4 +148,37 @@ export async function updateJson(file, mutate, { expectRev, create, actor }: any
   });
 }
 
-export function actorOf(x?: any) { return (x && String(x).trim()) || process.env.WORKBENCH_ACTOR || "editor"; }
+/**
+ * Personal settings live outside git, in <data>/profile.json, next to the rest of the private data.
+ * Every field has a neutral default so the workbench runs (and its code stays generic) without one.
+ */
+export type Profile = {
+  name: string;                 // "Jane Doe": letter sign-off, DOCX author
+  fileStem: string;             // "Jane-Doe": export file names (<stem>-Resume-<Employer>.pdf)
+  homeCity: string;             // cover-letter location line; "" omits it
+  defaultActor: string;         // who edits are attributed to when no actor is given
+  referencePdf: string;         // original résumé PDF to archive on first import (absolute path)
+  listAttachmentMatch: string;  // optional unique filename fragment for the lists export
+  layoutDocx: string;           // editable DOCX whose layout seeds the master (repo-relative)
+  aiTitle: string;              // headline title for AI roles (one the owner actually held)
+  defaultTitle: string;         // headline title otherwise
+  rangeSentence: string;        // intro sentence 1, e.g. "Senior software engineer with 6+ years across …"
+  metricRules: any[];           // résumé-specific lint rules (claims that need qualifiers)
+  themeTerms: Record<string, string[]>; // extra words that mark a bullet as answering a requirement theme
+};
+const PROFILE_DEFAULTS: Profile = {
+  name: "Your Name", fileStem: "", homeCity: "", defaultActor: "me", referencePdf: "", listAttachmentMatch: "", layoutDocx: "",
+  aiTitle: "Senior AI Engineer", defaultTitle: "Senior Software Engineer", rangeSentence: "", metricRules: [], themeTerms: {},
+};
+const profileCache = new Map<string, Profile>();
+export function profile(): Profile {
+  const file = path.join(dataRoot(), "profile.json");
+  if (!profileCache.has(file)) {
+    const p = { ...PROFILE_DEFAULTS, ...(readJsonSync(file, {}) || {}) };
+    if (!p.fileStem) p.fileStem = String(p.name).trim().replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "Resume";
+    profileCache.set(file, p);
+  }
+  return profileCache.get(file)!;
+}
+
+export function actorOf(x?: any) { return (x && String(x).trim()) || process.env.WORKBENCH_ACTOR || profile().defaultActor; }

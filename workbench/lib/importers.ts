@@ -5,15 +5,15 @@ import path from "node:path";
 import zlib from "node:zlib";
 import {
   p, REPO_ROOT, readJson, writeJson, createExclusive, jsonText, withLock, ensureDir, exists, updateJson,
-  WorkbenchError, nowIso, sha256, hashJson, slug, actorOf,
+  WorkbenchError, nowIso, sha256, hashJson, slug, actorOf, profile,
 } from "./store.ts";
 import { paths, importLists } from "./core.ts";
 import { parseResumeDocx, resumeLines } from "./docx.ts";
 import { createMaster, createLibraryDoc, getDoc, MASTER, contentHash } from "./resumes.ts";
 
 const REPORT_DIR = path.join(REPO_ROOT, "reports", "2026-11-26");
-export const REFERENCE_PDF = process.env.WORKBENCH_REFERENCE_PDF || "";
-const LAYOUT_DOCX = process.env.WORKBENCH_LAYOUT_DOCX || path.join(REPO_ROOT, "resume-drafts", "layout.docx");
+export const REFERENCE_PDF = () => process.env.WORKBENCH_REFERENCE_PDF || profile().referencePdf;
+const LAYOUT_DOCX = () => path.join(REPO_ROOT, profile().layoutDocx || "resume-drafts/layout.docx");
 
 export const REPORT_FILES = [
   { file: "seek.json", prefix: "seek", round: "Initial search", pay: "pay-research-seek.json" },
@@ -52,7 +52,8 @@ async function writeWebSearchSources(dir: string, date: string, data: any, resul
     return { file: `reports/${date}/${name}`, sha256: sha256(buf), bytes: buf.length, entries };
   };
   let rawAds = 0; try { rawAds = (await fsp.readdir(path.join(dir, "web-search-raw-ads"))).length; } catch {}
-  const groups = ["australia_confirmed", "eligibility_to_confirm", "unavailable_from_brisbane", "undated_open_leads", "other_active_ads"];
+  // every top-level array of postings in the results file is a group (names come from the report, not the code)
+  const groups = Object.keys(data).filter(k => Array.isArray(data[k]) && data[k].length && typeof data[k][0] === "object" && ("title" in data[k][0] || "url" in data[k][0]));
   await writeJson(p("sources", `web-search-${date}.meta.json`), {
     round: "Worldwide web search", report_date: date, updated: data.updated, window: data.window, counts: data.counts, coverage: data.coverage,
     prior_report_inputs: data.prior_report_inputs, source_notes: data.source_notes,
@@ -187,7 +188,9 @@ export async function importBulletLibrary({ actor }: any = {}) {
   }
   await writeJson(p("library", "evidence-sources.json"), lib.evidence_sources);
   await writeJson(p("library", "meta.json"), { usage: lib.usage, schema_version: lib.schema_version, documents: lib.documents, source: "resume-drafts/bullet-library.json", source_sha256: sha256(text) });
-  if (!exists(p("library", "metric-rules.json"))) await writeJson(p("library", "metric-rules.json"), []);
+  if (!exists(p("library", "metric-rules.json"))) await writeJson(p("library", "metric-rules.json"), [
+    ...profile().metricRules,
+  ]);
   return out;
 }
 
@@ -196,7 +199,7 @@ const DATE_RE = /\s((?:[A-Z][a-z]{2} )?\d{4}(?: – (?:[A-Z][a-z]{2} \d{4}|Prese
 
 /** Build master content: November PDF text layer (baseline) poured into the archived editable layout's structure. */
 export async function buildMasterContent() {
-  const layout = parseResumeDocx(await fsp.readFile(LAYOUT_DOCX));
+  const layout = parseResumeDocx(await fsp.readFile(LAYOUT_DOCX()));
   const baseline = (await fsp.readFile(path.join(REPO_ROOT, "resume-context", "sources", "baseline-page-1.txt"), "utf8")).replace(/\r/g, "").split("\n").map(s => s.trimEnd()).filter(Boolean);
   // logical items
   const items: any[] = [];
@@ -252,19 +255,19 @@ export async function seedMaster({ actor }: any = {}) {
   await annotateAchievements(content, null);
   const refDir = p("resumes", MASTER, "reference");
   ensureDir(refDir);
-  let reference: any = { original_path: REFERENCE_PDF, available: false };
-  if (exists(REFERENCE_PDF)) {
-    const buf = await fsp.readFile(REFERENCE_PDF);
-    await fsp.writeFile(path.join(refDir, "reference-resume.pdf"), buf);
-    reference = { original_path: REFERENCE_PDF, file: "reference/reference-resume.pdf", sha256: sha256(buf), bytes: buf.length, available: true };
+  let reference: any = { original_path: REFERENCE_PDF(), available: false };
+  if (exists(REFERENCE_PDF())) {
+    const buf = await fsp.readFile(REFERENCE_PDF());
+    await fsp.writeFile(path.join(refDir, `${profile().fileStem}-Resume.pdf`), buf);
+    reference = { original_path: REFERENCE_PDF(), file: `reference/${profile().fileStem}-Resume.pdf`, sha256: sha256(buf), bytes: buf.length, available: true };
   }
-  const layoutBuf = await fsp.readFile(LAYOUT_DOCX);
+  const layoutBuf = await fsp.readFile(LAYOUT_DOCX());
   const doc = await createMaster(content, {
     title: "Master résumé (November 2026)",
     reference,
     origin: {
       text: { file: "resume-context/sources/baseline-page-1.txt", note: "Text layer of the November one-page PDF (same SHA-256 as the reference in resume-context/sources/local-files.json)." },
-      layout: { file: "resume-drafts/chronological/layout.docx", sha256: sha256(layoutBuf), note: "Editable DOCX layout (Arial, navy headings, right-tab dates); contact line taken from it." },
+      layout: { file: profile().layoutDocx, sha256: sha256(layoutBuf), note: "Editable DOCX layout (Arial, navy headings, right-tab dates); contact line taken from it." },
     },
     message: "Seeded from the November reference PDF text in the archived editable layout",
   }, actor || "import");
@@ -304,7 +307,7 @@ export async function importSavedResumes({ actor }: any = {}) {
     const dir = path.join(REPO_ROOT, "resume-drafts", family);
     for (const f of (await fsp.readdir(dir)).filter(f => f.endsWith(".docx")).sort()) {
       const stem = f.replace(/\.docx$/, "");
-      const label = stem.replace(/^Candidate-Name-/, "");
+      const label = stem.replace(new RegExp(`^${profile().fileStem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-`), "");
       const id = `saved-${family === "chronological" ? "chrono" : "stories"}-${slug(label, 40)}`;
       if (exists(p("resumes", id, "doc.json"))) { results.push({ id, created: false }); continue; }
       const docx = await fsp.readFile(path.join(dir, f));
@@ -336,8 +339,10 @@ export async function importListsFile(file: string, opts: any = {}) {
 }
 
 export function findAttachmentLists() {
+  const match = profile().listAttachmentMatch;
+  if (!match) return [];
   const dir = process.env.WORKBENCH_ATTACHMENTS || path.join(process.env.USERPROFILE || "", ".t3", "userdata", "attachments");
-  try { return fs.readdirSync(dir).filter(f => process.env.WORKBENCH_LIST_MATCH && f.includes(process.env.WORKBENCH_LIST_MATCH)).map(f => path.join(dir, f)); } catch { return []; }
+  try { return fs.readdirSync(dir).filter(f => f.includes(match)).map(f => path.join(dir, f)); } catch { return []; }
 }
 
 export const RANKING_FILE = path.join(REPO_ROOT, "resume-context", "BULLET-RANKING.md");

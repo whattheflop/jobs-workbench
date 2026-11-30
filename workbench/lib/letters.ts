@@ -7,7 +7,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { p, rel, readJson, updateJson, listJson, jsonText, withLock, ensureDir, WorkbenchError, nowIso, sha256, hashJson, randomId, slug, actorOf, writeJson } from "./store.ts";
+import { profile, p, rel, readJson, updateJson, listJson, jsonText, withLock, ensureDir, WorkbenchError, nowIso, sha256, hashJson, randomId, slug, actorOf, writeJson } from "./store.ts";
 import { buildLetterDocx } from "./docx.ts";
 import { getJob, getJobState, createAction } from "./core.ts";
 import { resolveRef, resolveJobResume, WORDCRAFT, wordcraftVersion } from "./resumes.ts";
@@ -65,18 +65,19 @@ export function cleanTitle(t: string) {
   const keep = parts.filter((x, i) => i === 0 || !/remote|hybrid|\$|per (day|hour|annum)|up ?to|australia|nz|based|must be|contract|permanent|full[- ]time|part[- ]time|immediate|urgent/i.test(x));
   return keep.join(" - ").replace(/\s*\((remote|hybrid|contract)\)\s*$/i, "").trim();
 }
-/** Configurable base city for the location line. */
-export const HOME_CITY = process.env.WORKBENCH_HOME_CITY || "";
+/** The owner's base city for the location line comes from profile.json (homeCity); empty omits the line. */
+const HOME_CITY = () => profile().homeCity;
 const CITIES = ["Sydney", "Melbourne", "Brisbane", "Perth", "Adelaide", "Canberra", "Hobart", "Darwin", "Gold Coast", "Auckland", "Wellington"];
 const SUBURBS: Record<string, string> = { "surry hills": "Sydney", "north sydney": "Sydney", "parramatta": "Sydney", "southbank": "Melbourne", "docklands": "Melbourne", "fortitude valley": "Brisbane" };
 function locationLine(job: any) {
+  if (!HOME_CITY()) return "";
   const loc = `${job.normalized?.location || ""} ${job.normalized?.work || ""}`;
   const remote = /\bremote\b/i.test(loc) && !/\bhybrid\b/i.test(job.normalized?.location || "") || /fully remote/i.test(job.normalized?.title || "");
   const low = loc.toLowerCase();
   const city = CITIES.find(c => low.includes(c.toLowerCase())) || Object.entries(SUBURBS).find(([k]) => low.includes(k))?.[1];
-  if (remote || !city) return `I'm based in ${HOME_CITY}, so a remote setup suits me well.`;
-  if (city === HOME_CITY) return `I'm based in ${HOME_CITY}.`;
-  return `I'm based in ${HOME_CITY} and open to relocating to ${city}.`;
+  if (remote || !city) return `I'm based in ${HOME_CITY()}, so a remote setup suits me well.`;
+  if (city === HOME_CITY()) return `I'm based in ${HOME_CITY()}.`;
+  return `I'm based in ${HOME_CITY()} and open to relocating to ${city}.`;
 }
 
 /**
@@ -119,12 +120,12 @@ export async function draftLetter(jobId: string, { ref }: any = {}) {
     { id: pid(), kind: "opening", themes: top.map(t => t.id), sources: [{ summary: true, text: c.summary }],
       text: `I'm applying for the ${cleanTitle(job.normalized.title)} role. ${introSentence(c.summary).replace(/\.$/, "")}, and the role's focus on ${focus.length === 2 && focus.some(f => / and /.test(f)) ? focus[0] + ", plus " + focus[1] : joinList(focus)} lines up closely with my recent work.` },
     { id: pid(), kind: "evidence", themes: [...new Set([shorter1, pick2].filter(Boolean).flatMap((x: any) => x.themes))], sources: [shorter1, pick2].filter(Boolean).map(src), text: ev },
-    { id: pid(), kind: "closing", text: `${locationLine(job)} I'd welcome a chat about how I could help ${emp}.` },
-    { id: pid(), kind: "signoff", text: `Kind regards,\n${titleCase(c.name || "Candidate Name")}` },
+    { id: pid(), kind: "closing", text: `${locationLine(job) ? locationLine(job) + " " : ""}I'd welcome a chat about how I could help ${emp}.` },
+    { id: pid(), kind: "signoff", text: `Kind regards,\n${titleCase(c.name || profile().name)}` },
   ];
   const words = P.slice(1, 4).map(p => p.text).join(" ").split(/\s+/).length;
   return {
-    header: { name: titleCase(c.name || "Candidate Name"), contact: c.contact, recipient: `Hiring Team\n${emp}` },
+    header: { name: titleCase(c.name || profile().name), contact: c.contact, recipient: `Hiring Team\n${emp}` },
     paragraphs: P,
     generation: { engine: LETTER_ENGINE, skill: "cover-letter", built_at: nowIso(), job: { id: job.id, description_sha256: job.description_sha256 }, resume_ref: resolved.revision || resolved.ref,
       themes: themes.map(t => ({ id: t.id, weight: t.weight })), body_words: words, live_model_call: false,
@@ -250,7 +251,7 @@ export async function exportLetter(id: string, { formats = ["pdf"], actor }: any
   const files = [];
   for (const f of formats) {
     if (!["pdf", "docx"].includes(f)) throw new WorkbenchError("bad_request", "formats: pdf, docx");
-    const name = `Candidate-Name-Cover-Letter-${emp}.${f}`;
+    const name = `${profile().fileStem}-Cover-Letter-${emp}.${f}`;
     await fsp.copyFile(path.join(p(m.dir), m.files[f].file), path.join(dir, name));
     files.push({ format: f, file: name, sha256: sha256(await fsp.readFile(path.join(dir, name))) });
   }
@@ -271,7 +272,7 @@ export async function requestLetterRewrite(id: string, { instructions, paragraph
     instructions: [
       (para ? `Paragraph ${para.id} (currently: "${para.text}"):\n` : "") + (instructions || "Improve this cover letter for the posting."),
       "",
-      "Rules: use only facts from the assigned résumé and resume-context/EVIDENCE.md; never invent metrics, employers or motivations. Keep it to one page (≈250–350 words). Australian English. Leave any [Why …] placeholder for the owner unless the instructions give his reason.",
+      "Rules: use only facts from the assigned résumé and resume-context/EVIDENCE.md; never invent metrics, employers or motivations. Keep it to one page (≈250–350 words). Australian English. Leave any [Why …] placeholder unless the owner provides a reason.",
       `1. Read: ${cli} letters get ${id}  and  ${cli} jobs get ${L.job}`,
       `2. Edit: ${cli} letters patch ${id} --json '[{"op":"set","id":"<paragraph id>","text":"…","expect":"<current text>"}]' --actor <agent>`,
       `3. Save a version: ${cli} letters commit ${id} -m "what changed and why" --actor <agent>`,

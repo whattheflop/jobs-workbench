@@ -1,5 +1,6 @@
 // Requirement themes: what a posting asks for, and which résumé bullets answer it.
 // Used by library assembly (lib/tailor.ts), the cover-letter generator and the UI's coverage strip.
+import { profile } from "./store.ts";
 // Deterministic and explainable: every theme has visible patterns, weights come from how often and
 // where (title vs body) the posting mentions it. No model is called.
 
@@ -7,7 +8,7 @@ export type Theme = { id: string; short?: string; label: string; phrase: string;
 
 export const THEMES: Theme[] = [
   { id: "agents", short: "agentic systems", label: "Agentic & multi-agent systems", phrase: "agentic systems and multi-agent workflows",
-    ad: /\b(agents?|agentic|multi-agent|autonomous)\b/gi, b: /\b(agents?|agentic|agent harness\w*|sandbox|nightshift|mcp)\b/i },
+    ad: /\b(agents?|agentic|multi-agent|autonomous)\b/gi, b: /\b(agents?|agentic|agent harness\w*|sandbox|mcp)\b/i },
   { id: "llm", short: "LLM orchestration", label: "LLMs, orchestration & tool calling", phrase: "LLM orchestration and tool calling",
     ad: /\b(llms?|orchestrat\w*|tool[- ]calling|function[- ]calling|structured outputs?|prompt\w*|genai|generative ai|openai|anthropic|gpt\w*|foundation models?|ai models?|language models?)\b/gi,
     b: /\b(genai|generative ai|ocr|structured (outputs?|data|records|cargo)|extract\w*|tool calls?|tool arguments?|arguments agents|tools for ai agents|prompts?|models?|llms?|agent harness\w*|mcp|retrieval-augmented|llm judging|extraction)\b/i },
@@ -21,7 +22,7 @@ export const THEMES: Theme[] = [
     ad: /\b(reliab\w*|safeguards?|guardrails?|incidents?|resilien\w*|uptime|secure|security|governance|compliance|error handling)\b/gi,
     b: /\b(reliab\w*|verification|permissions?|access controls?|security|failover|checkpoints?|idempoten\w*|exception handling|error handling|recover\w*|stack traces|incidents?)\b/i },
   { id: "integrations", short: "APIs and integrations", generic: true, label: "Backend services, APIs & integrations", phrase: "backend services, APIs and enterprise integrations",
-    ad: /\b(apis?|integrations?|enterprise|back[- ]?end|microservices?|rest(ful)?|graphql|services)\b/gi, b: /\b(apis?|integrations?|gateway|crm|xero|services|endpoints|wrappers|spring)\b/i },
+    ad: /\b(apis?|integrations?|enterprise|back[- ]?end|microservices?|rest(ful)?|graphql|services)\b/gi, b: /\b(apis?|integrations?|gateway|crm|services|endpoints|wrappers|spring)\b/i },
   { id: "rag", short: "retrieval", label: "Retrieval & knowledge (RAG)", phrase: "retrieval-augmented systems",
     ad: /\b(rag|retrieval|vector|embeddings?|knowledge bases?|semantic search)\b/gi, b: /\b(retrieval\w*|chatbot)\b/i },
   { id: "delivery", short: "customer delivery", generic: true, label: "Customer discovery to production", phrase: "taking work from customer discovery to production",
@@ -30,7 +31,7 @@ export const THEMES: Theme[] = [
   { id: "leadership", short: "technical leadership", generic: true, label: "Technical leadership", phrase: "technical leadership",
     ad: /\b(lead|leads|leading|leadership|mentor\w*|tech(nical)? lead|principal|staff|architect\w*|ownership|own the)\b/gi, b: /(?<![-\w])(led|leading|mentor\w*|coach\w*|aligned (six|two|three|engineers)|architect\w*)\b/i },
   { id: "platform", short: "cloud platforms", generic: true, label: "Cloud & platform", phrase: "cloud and platform engineering",
-    ad: /\b(kubernetes|k8s|terraform|infrastructure|ci\/cd|devops|cloud|aws|gcp|azure|docker)\b/gi, b: /\b(ci|kafka|provision\w*|openshift|jenkins|infrastructure|nix|hetzner|docker|regions)\b/i },
+    ad: /\b(kubernetes|k8s|terraform|infrastructure|ci\/cd|devops|cloud|aws|gcp|azure|docker)\b/gi, b: /\b(ci|kafka|provision\w*|openshift|jenkins|infrastructure|nix|docker|regions)\b/i },
   { id: "streaming", short: "event streaming", label: "Event streaming & data", phrase: "event streaming and data pipelines",
     ad: /\b(kafka|streaming|event[- ]driven|data pipelines?|etl|real[- ]time)\b/gi, b: /\b(kafka|events?|streams?|sqs|protobuf)\b/i },
   { id: "devtools", short: "developer tooling", generic: true, label: "Developer tooling & productivity", phrase: "developer tooling",
@@ -72,7 +73,15 @@ export function adThemes(job: any) {
   const max = Math.max(1e-9, ...raw.map(x => x.w));
   return raw.map(x => ({ ...x, weight: +(x.w / max).toFixed(3) })).map(({ w, ...x }) => x).sort((a, b) => b.weight - a.weight);
 }
-export const bulletThemes = (text: string) => THEMES.filter(t => t.b.test(text)).map(t => t.id);
+/** Extra per-theme words from the profile (e.g. names of the owner's own systems), as word-boundary regexes. */
+const extraCache = new Map<string, RegExp | null>();
+const extra = (id: string) => {
+  const terms = profile().themeTerms?.[id] || [];
+  const key = id + "|" + terms.join("|");
+  if (!extraCache.has(key)) extraCache.set(key, terms.length ? new RegExp(`\\b(${terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`, "i") : null);
+  return extraCache.get(key);
+};
+export const bulletThemes = (text: string) => THEMES.filter(t => t.b.test(text) || extra(t.id)?.test(text)).map(t => t.id);
 /** Language/stack themes named on an entry's italic stack line, e.g. "(Python, Django, OpenShift, AWS)". */
 export const STACK_THEMES = ["python", "java", "typescript"];
 export const stackThemes = (entryDescription: string) => STACK_THEMES.filter(id => BY_ID.get(id)!.b.test(String(entryDescription || "")));

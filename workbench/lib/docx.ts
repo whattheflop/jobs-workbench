@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readZip, writeZip } from "./zip.ts";
-import { REPO_ROOT } from "./store.ts";
+import { REPO_ROOT, profile } from "./store.ts";
 
 const decode = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, "&");
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -160,7 +160,7 @@ export function buildDocumentXml(resume) {
 const TEMPLATE_DIR = () => path.join(REPO_ROOT, "workbench", "template");
 
 /** Deterministic DOCX bytes for a structured résumé, using the archived package parts of the November layout. */
-export function buildDocx(resume, { title = "Candidate Name", created = "2026-11-25T00:00:00Z" }: any = {}) {
+export function buildDocx(resume, { title = profile().name, created = "2026-11-25T00:00:00Z" }: any = {}) {
   const { xml, rels } = buildDocumentXml(resume);
   return packDocx(xml, rels, { title, created });
 }
@@ -183,16 +183,16 @@ export function buildLetterDocx(letter, { created = "2026-11-25T00:00:00Z" }: an
   }
   const sect = '<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:right="1134" w:bottom="900" w:left="1134" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720" w:num="1"/></w:sectPr>';
   const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document ${NS}><w:body>${ps.join("")}${sect}</w:body></w:document>`;
-  return packDocx(xml, rels, { title: `${letter.name || "Candidate Name"} – cover letter`, created });
+  return packDocx(xml, rels, { title: `${letter.name || profile().name} – cover letter`, created });
 }
 
-function packDocx(xml, rels, { title = "Candidate Name", created = "2026-11-25T00:00:00Z" }: any = {}) {
+function packDocx(xml, rels, { title = profile().name, created = "2026-11-25T00:00:00Z" }: any = {}) {
   const dir = TEMPLATE_DIR();
   const read = (n) => fs.readFileSync(path.join(dir, n));
   const relXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     rels.map((u, i) => `<Relationship Id="rIdL${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${esc(u)}" TargetMode="External"/>`).join("") +
     `<Relationship Id="rIdS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/><Relationship Id="rIdS3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rIdS4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>`;
-  const core = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(title)}</dc:title><dc:creator>Candidate Name</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${created}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${created}</dcterms:modified></cp:coreProperties>`;
+  const core = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(title)}</dc:title><dc:creator>${esc(profile().name)}</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${created}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${created}</dcterms:modified></cp:coreProperties>`;
   return writeZip([
     ["[Content_Types].xml", read("[Content_Types].xml")],
     ["_rels/.rels", read("_rels/.rels")],

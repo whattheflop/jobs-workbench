@@ -12,7 +12,7 @@ import * as imp from "./lib/importers.ts";
 import * as tailor from "./lib/tailor.ts";
 import * as letters from "./lib/letters.ts";
 import * as fit from "./lib/fit.ts";
-import { dataRoot, p, rel, WorkbenchError, REPO_ROOT, randomId, sha256 } from "./lib/store.ts";
+import { dataRoot, p, rel, WorkbenchError, REPO_ROOT, randomId, sha256, actorOf } from "./lib/store.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT || process.env.WORKBENCH_PORT || 4317);
@@ -314,7 +314,7 @@ const server = http.createServer(async (req, resp) => {
       if (!mm) continue;
       for (let k = 1; k < mm.length; k++) if (mm[k]) mm[k] = decodeURIComponent(mm[k]);
       const body = method === "POST" ? await readBody(req) : {};
-      const actor = String(req.headers["x-actor"] || body.actor || "editor").slice(0, 60);
+      const actor = String(req.headers["x-actor"] || body.actor || actorOf()).slice(0, 60);
       const result = await fn(mm, body, url.searchParams, actor);
       return send(resp, 200, { ok: true, result, seq });
     }
