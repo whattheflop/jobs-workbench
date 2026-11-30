@@ -10,16 +10,20 @@ export const THEMES: Theme[] = [
     ad: /\b(agents?|agentic|multi-agent|autonomous)\b/gi, b: /\b(agents?|agentic|agent harness\w*|sandbox|nightshift|mcp)\b/i },
   { id: "llm", short: "LLM orchestration", label: "LLMs, orchestration & tool calling", phrase: "LLM orchestration and tool calling",
     ad: /\b(llms?|orchestrat\w*|tool[- ]calling|function[- ]calling|structured outputs?|prompt\w*|genai|generative ai|openai|anthropic|gpt\w*|foundation models?|ai models?|language models?)\b/gi,
-    b: /\b(tool calls?|tool arguments?|arguments agents|tools for ai agents|prompts?|models?|llms?|agent harness\w*|mcp|retrieval-augmented|llm judging|extraction)\b/i },
+    b: /\b(genai|generative ai|ocr|structured (outputs?|data|records|cargo)|extract\w*|tool calls?|tool arguments?|arguments agents|tools for ai agents|prompts?|models?|llms?|agent harness\w*|mcp|retrieval-augmented|llm judging|extraction)\b/i },
   { id: "evals", short: "evaluation", label: "Evaluation & testing", phrase: "evaluation and testing",
-    ad: /\b(evals?|evaluations?|benchmark\w*|testing|test suites?|quality assurance|accuracy)\b/gi, b: /\b(eval\w*|benchmark\w*|test set|tests?|tested|judg\w*|scoring|verification|playwright)\b/i },
-  { id: "reliability", short: "observability and reliability", label: "Observability, reliability & safeguards", phrase: "observability and reliability",
-    ad: /\b(observability|monitoring|reliab\w*|safeguards?|guardrails?|tracing|logging|incidents?|resilien\w*|uptime|secure|security|governance|compliance)\b/gi,
-    b: /\b(logging|traceable|trace|reliab\w*|incidents?|verification|permissions?|access controls?|security)\b/i },
+    ad: /\b(evals?|evaluations?|benchmark\w*|testing|test suites?|quality assurance|accuracy)\b/gi,
+    b: /\b(eval\w*|benchmark\w*|test set|llm judging|judg\w*|playwright|tool arguments?)\b|\b(tests?|tested|scoring|check\w*)\b[^.]{0,80}\b(agents?|models?|tools?|prompts?|workflows?|real cases|production cases)\b/i },
+  { id: "observability", short: "observability", label: "Observability & tracing", phrase: "observability",
+    ad: /\b(observability|monitoring|tracing|logging|telemetry|instrumentation)\b/gi,
+    b: /\b(logging|trac(e|ed|eable|ing)|instrument(ed|ation)?|telemetry|profil\w*)\b/i },
+  { id: "reliability", short: "reliability safeguards", label: "Reliability & safeguards", phrase: "reliability safeguards",
+    ad: /\b(reliab\w*|safeguards?|guardrails?|incidents?|resilien\w*|uptime|secure|security|governance|compliance|error handling)\b/gi,
+    b: /\b(reliab\w*|verification|permissions?|access controls?|security|failover|checkpoints?|idempoten\w*|exception handling|error handling|recover\w*|stack traces|incidents?)\b/i },
   { id: "integrations", short: "APIs and integrations", generic: true, label: "Backend services, APIs & integrations", phrase: "backend services, APIs and enterprise integrations",
     ad: /\b(apis?|integrations?|enterprise|back[- ]?end|microservices?|rest(ful)?|graphql|services)\b/gi, b: /\b(apis?|integrations?|gateway|crm|xero|services|endpoints|wrappers|spring)\b/i },
   { id: "rag", short: "retrieval", label: "Retrieval & knowledge (RAG)", phrase: "retrieval-augmented systems",
-    ad: /\b(rag|retrieval|vector|embeddings?|knowledge bases?|semantic search)\b/gi, b: /\b(retrieval\w*|chatbot|source document|disclosure)\b/i },
+    ad: /\b(rag|retrieval|vector|embeddings?|knowledge bases?|semantic search)\b/gi, b: /\b(retrieval\w*|chatbot)\b/i },
   { id: "delivery", short: "customer delivery", generic: true, label: "Customer discovery to production", phrase: "taking work from customer discovery to production",
     ad: /\b(customers?|discovery|stakeholders?|clients?|end[- ]to[- ]end|production|ship\w*|deliver\w*|outcomes?)\b/gi,
     b: /\b(customers?|customer meetings|scoping|requirements|delivered|managers could|staff)\b/i },
@@ -33,7 +37,7 @@ export const THEMES: Theme[] = [
     ad: /\b(developer (experience|productivity|tools?|platform)|tooling|internal tools|dx)\b/gi, b: /\b(tools?|developers?|ci|environments?|builds?)\b/i },
   { id: "python", short: "Python", label: "Python", phrase: "Python", ad: /\bpython\b/gi, b: /\bpython\b/i },
   { id: "java", short: "Java and Kotlin", label: "Java / Kotlin / Spring", phrase: "Java and Kotlin services", ad: /\b(java|kotlin|spring( boot)?|jvm)\b/gi, b: /\b(java|kotlin|spring)\b/i },
-  { id: "typescript", short: "TypeScript", label: "TypeScript / Node.js", phrase: "TypeScript and Node.js", ad: /\b(typescript|node\.?js|react)\b/gi, b: /\b(typescript|node\.?js|react)\b/i },
+  { id: "typescript", short: "TypeScript", label: "TypeScript / Node.js", phrase: "TypeScript and Node.js", ad: /\b(typescript|node\.?js|react|next\.?js)\b/gi, b: /\b(typescript|node\.?js|react|next\.?js)\b/i },
   { id: "product", short: "product work", generic: true, label: "Product & users", phrase: "product work with real users",
     ad: /\b(product|end users?|user experience|ux)\b/gi, b: /\b(product|users?|staff|managers)\b/i },
 ];
@@ -41,7 +45,14 @@ const BY_ID = new Map(THEMES.map(t => [t.id, t]));
 export const themeLabel = (id: string) => BY_ID.get(id)?.label || id;
 
 const flat = (v: any): string => (v == null ? "" : typeof v === "string" ? v : Array.isArray(v) ? v.map(flat).join(" ") : typeof v === "object" ? Object.values(v).map(flat).join(" ") : String(v));
-export const jobText = (job: any) => [job.description, flat(job.raw?.requirements), flat(job.raw?.responsibilities), flat(job.raw?.preferred_qualifications)].join("\n");
+const norm = (s: string) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+/** The posting's text, with structured excerpts appended only when the description doesn't already contain them. */
+export const jobText = (job: any) => {
+  const body = String(job.description || ""); const nb = norm(body);
+  const extra = [job.raw?.requirements, job.raw?.responsibilities, job.raw?.preferred_qualifications].flatMap((v: any) => Array.isArray(v) ? v : v ? [v] : [])
+    .map(flat).filter(x => x && !nb.includes(norm(x)));
+  return [body, ...extra].join("\n");
+};
 
 /** Weighted themes for a posting: log-scaled mention counts, title mentions count triple. Max weight is 1. */
 export function adThemes(job: any) {
@@ -62,6 +73,9 @@ export function adThemes(job: any) {
   return raw.map(x => ({ ...x, weight: +(x.w / max).toFixed(3) })).map(({ w, ...x }) => x).sort((a, b) => b.weight - a.weight);
 }
 export const bulletThemes = (text: string) => THEMES.filter(t => t.b.test(text)).map(t => t.id);
+/** Language/stack themes named on an entry's italic stack line, e.g. "(Python, Django, OpenShift, AWS)". */
+export const STACK_THEMES = ["python", "java", "typescript"];
+export const stackThemes = (entryDescription: string) => STACK_THEMES.filter(id => BY_ID.get(id)!.b.test(String(entryDescription || "")));
 
 /** Relevance of one wording to the posting's weighted themes (0..~3). */
 export function relevance(text: string, weights: Record<string, number>) {
@@ -72,7 +86,10 @@ export const weightMap = (themes: any[]) => Object.fromEntries(themes.map(t => [
 /** Which of the posting's themes a résumé covers, by which bullets, and what is missing. */
 export function coverage(content: any, themes: any[]) {
   const bullets: Record<string, string[]> = {};
-  for (const s of content.sections || []) for (const e of s.entries || []) for (const b of [...(e.bullets || []), ...(e.roles || []).flatMap((r: any) => r.bullets || [])]) bullets[b.id] = bulletThemes(b.text);
+  for (const s of content.sections || []) for (const e of s.entries || []) {
+    const stack = stackThemes(e.description);
+    for (const b of [...(e.bullets || []), ...(e.roles || []).flatMap((r: any) => r.bullets || [])]) bullets[b.id] = [...new Set([...bulletThemes(b.text), ...stack])];
+  }
   const skills = (content.sections || []).filter((s: any) => s.kind === "skills").flatMap((s: any) => s.rows || []).map((r: any) => r.text).join(" ");
   const cov = themes.map(t => {
     const by = Object.entries(bullets).filter(([, ts]) => ts.includes(t.id)).map(([id]) => id);

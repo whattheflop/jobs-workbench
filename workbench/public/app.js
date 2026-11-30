@@ -632,9 +632,7 @@ function jobContextHtml(doc, jobId) {
     ${preset ? `<p class="meta">A reference preset mentions this posting (<b>${esc(preset.target)}</b>): ${esc(preset.priority_variants.join(", "))}. It is not applied automatically.</p>` : ""}
     <p class="meta">Reads as: ${jobLanes(d).map(l => `<span class="pill">${esc(LANE_LABEL[l])}</span>`).join(" ") || "no clear role type"}</p>
     <button type="button" data-suggest="${esc(jobId)}">${open ? "Hide" : "Suggest"} library variants for this job</button>
-    ${open ? suggestionsFor(doc, jobId).map((x, i) => `<div class="suggest"><div>${esc(x.v.text)}</div><div class="meta">${rankBadge(x.v)} ${esc(x.v.id)} · ${x.fits.length ? "fits " + esc(x.fits.map(l => LANE_LABEL[l]).join(", ")) + " · " : ""}${x.preset ? "in preset · " : ""}matches: ${esc(x.hits.slice(0, 8).join(", ") || "—")}</div>
-      <div class="row">${x.bullet ? `<span class="meta">would replace: “${esc(x.bullet.text.slice(0, 70))}…”</span>` : `<span class="meta">would be added to ${esc(x.v.experience)}</span>`}
-      <button type="button" data-sugg="preview" data-vid="${esc(x.v.id)}">Preview page</button><button type="button" data-sugg="use" data-vid="${esc(x.v.id)}">Use</button></div></div>`).join("") || '<p class="meta">No variants share enough terms with this posting.</p>' : ""}`;
+    ${open ? chooserHtml(chState("sugg:" + jobId, { host: "sugg", doc: doc.id, bid: null, job: jobId })) : ""}`;
 }
 function suggestionOps(doc, vid) {
   const v = S.variants.get(vid);
@@ -649,13 +647,6 @@ function suggestionOps(doc, vid) {
     return [{ op: "insertBullet", parent: role ? role.id : e.id, text: v.text, variant: v.id, achievement: v.experience + "/" + v.achievement }];
   }
   throw new Error("No matching entry in this résumé for " + v.experience);
-}
-async function suggestionAction(btn) {
-  const doc = curDoc(); const ops = suggestionOps(doc, btn.dataset.vid);
-  if (btn.dataset.sugg === "use") return structural(ops, "Variant applied");
-  toast("Rendering preview of the suggestion…");
-  const r = await api("POST", "/api/preview-ops", { doc: doc.id, ops });
-  UI.preview = { ...r.render, ref: "proposal", label: "Suggested variant (not applied)", working: false, lint: r.lint, apply: ops }; UI.previewFor = doc.id; scheduleRender(["doc"]);
 }
 async function proposalAction(btn) {
   const doc = curDoc(), id = btn.dataset.id, kind = btn.dataset.prop;
@@ -811,29 +802,14 @@ function diffHtml(d) {
 }
 function swapPicker(bulletId) {
   const doc = curDoc(); const f = findBullet(doc.working.content, bulletId); if (!f) return;
-  const [expId] = (f.b.achievement || "").split("/");
-  const exps = [...S.experiences.values()];
-  const exp = exps.find(e => e.id === expId) || exps.find(e => f.e.org && e.organisation_or_project.toLowerCase().includes(f.e.org.toLowerCase().split(" ")[0]));
-  const own = (f.b.achievement || "").split("/")[1];
-  const achs = exp ? [...exp.achievements].sort((x, y) => (y.id === own) - (x.id === own)) : [];
-  const vlist = (a) => [...S.variants.values()].filter(v => v.experience === exp.id && v.achievement === a.id && v.status !== "retired").sort((x, y) => rankOf(x) - rankOf(y));
-  modal(`<h3>Replace bullet</h3><p class="meta">Current: ${esc(f.b.text)}</p>
-    ${exp ? achs.map(a => `<h4>${esc(a.id)} <span class="meta">evidence: ${esc(a.evidence)}${a.id === (f.b.achievement || "").split("/")[1] ? " · same achievement" : ""}</span></h4>
-      ${vlist(a).map(v => `<div class="variant"><div>${esc(v.text)}</div><div class="row"><span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}</span>${rankBadge(v)}<span class="meta">${esc(v.id)} · ${esc(v.target)}</span>
-        <button type="button" data-pick='${esc(JSON.stringify({ text: v.text, variant: v.id, achievement: exp.id + "/" + a.id }))}' data-mode="preview">Preview rendered</button><button type="button" data-pick='${esc(JSON.stringify({ text: v.text, variant: v.id, achievement: exp.id + "/" + a.id }))}' data-mode="apply">Use</button></div></div>`).join("")}
-      <details><summary class="meta">${(a.draft_wordings || []).length} historical wordings</summary>${(a.draft_wordings || []).map(w => `<div class="variant"><div>${esc(w.text)}</div><div class="row"><span class="meta">${esc((w.sources || []).map(s => s.document + " ¶" + s.paragraph).join(", "))}</span>
-        <button type="button" data-pick='${esc(JSON.stringify({ text: w.text, achievement: exp.id + "/" + a.id }))}' data-mode="preview">Preview rendered</button><button type="button" data-pick='${esc(JSON.stringify({ text: w.text, achievement: exp.id + "/" + a.id }))}' data-mode="apply">Use</button></div></div>`).join("")}</details>`).join("") : '<p class="meta">No library experience matches this entry.</p>'}`);
-  $("#modal-body").onclick = guard(async (e) => {
-    const b = e.target.closest("[data-pick]"); if (!b) return;
-    const pick = JSON.parse(b.dataset.pick);
-    const op = { op: "setBullet", bullet: bulletId, text: pick.text, expect: f.b.text, variant: pick.variant || null, achievement: pick.achievement };
-    $("#modal").close();
-    if (b.dataset.mode === "apply") return structural([op], "Bullet replaced");
-    toast("Rendering preview of the proposed change…");
-    const r = await api("POST", "/api/preview-ops", { doc: doc.id, ops: [op] });
-    UI.preview = { ...r.render, ref: "proposal", label: "Proposed (not applied)", working: false, lint: r.lint, apply: [op] }; UI.previewFor = doc.id;
-    scheduleRender(["doc"]);
-  });
+  // rank for the job this résumé is for: the selected application, else the draft's target or assigned job
+  const job = (UI.tab === "applications" ? appSel()?.j.id : null) || (doc.targets || []).find(id => S.jobs.has(id)) || [...S.jobState.values()].find(s => s.assigned_doc === doc.id)?.id || null;
+  const st = chState("modal", { host: "modal", doc: doc.id, bid: bulletId, job });
+  st.q = ""; st.sel = 0; st.open = null; st.all = false;
+  const j = job && S.jobs.get(job);
+  $("#modal-body").onclick = null;
+  modal(`<h3>Replace bullet</h3><p class="meta">${j ? `Ranked for <b>${esc(j.employer)} – ${esc(j.title)}</b> by the requirements each option answers, then your rank.` : "No target job for this résumé, so options are ordered by your rank."}</p>${chooserHtml(st)}`);
+  setTimeout(() => $("#modal-body [data-ch-q]")?.focus(), 0);
 }
 function setupResumes(root = $("#view-resumes")) {
   root.addEventListener("input", (e) => {
@@ -863,7 +839,6 @@ function setupResumes(root = $("#view-resumes")) {
     if (q("[data-cmp-master]")) { const which = q("[data-cmp-master]").dataset.cmpMaster; const m = S.docs.get("master"); return modal(diffHtml(await api("GET", `/api/diff?a=${encodeURIComponent(which === "base" ? doc.base.revision : doc.id + "@working")}&b=${encodeURIComponent(m.head_revision)}`))); }
     if (q("[data-prop]")) return proposalAction(q("[data-prop]"));
     if (q("[data-suggest]")) { UI.suggestFor = UI.suggestFor === q("[data-suggest]").dataset.suggest ? null : q("[data-suggest]").dataset.suggest; return scheduleRender(["doc"]); }
-    if (q("[data-sugg]")) return suggestionAction(q("[data-sugg]"));
     if (q("[data-save-title]")) { const r = await api("POST", `/api/docs/${doc.id}/meta`, { title: $("[data-doc-title]", root).value, expectRev: doc.rev }); S.docs.set(r.id, r); return scheduleRender(["doc"]); }
     if (q("[data-conflict]")) {
       const b = q("[data-conflict]"), key = b.dataset.ckey, mode = b.dataset.conflict, c = UI.conflicts.get(key), p = UI.pending.get(key);
@@ -1192,6 +1167,7 @@ function renderApplications() {
     const t = POP.key && !POP.key.startsWith("letter:") && $(`[data-docview] [data-pop="${CSS.escape(POP.key)}"]`);
     if (t && POP.pinned) showPop(t, true); else hidePop();
   }
+  fitPapers();
   if (UI.focusAfter && !typing) { const spec = UI.focusAfter; UI.focusAfter = null; if (spec.startsWith("lp|")) focusLetterField(spec); else focusDocField(spec); }
   const side = root.querySelector("[data-app-side] [aria-current=true]");
   if (side && UI.appScrollSide) { UI.appScrollSide = false; side.scrollIntoView({ block: "nearest" }); }
@@ -1222,7 +1198,7 @@ function appStep(delta) {
 }
 function setupApplications() {
   const root = $("#applications");
-  UI.appJob = lsGet("wb.appJob", null); UI.appMode = lsGet("wb.appMode2", "doc"); UI.appKind = lsGet("wb.appKind", "resume");
+  UI.appJob = lsGet("wb.appJob", null); UI.appMode = lsGet("wb.appMode2", "doc"); UI.appKind = lsGet("wb.appKind", "resume"); UI.dvMarks = lsGet("wb.dvMarks", false);
   root.addEventListener("input", (e) => {
     const t = e.target;
     if (t.dataset.appQ !== undefined) { UI.appQuery = t.value; renderApplications(); }
@@ -1364,13 +1340,13 @@ function appDocHtml(doc, r) {
     return `<li class="${cls}" data-pop="bullet:${esc(b.id)}" data-parent="${esc(parentId)}"><span class="dv-handle" data-pin="bullet:${esc(b.id)}" title="Why this bullet · alternatives">⋮</span>${marks.del.has(b.id) ? `<del title="Suggested deletion by ${esc(marks.del.get(b.id).author)}">${esc(b.text)}</del>` : ed("bullet|" + b.id, b.text, "span", "dv-bt", "Write a bullet, or hover for library options")}</li>${insHtml(b.id, false)}`;
   }).join("")}${insHtml(parentId, true)}<li class="dv-add"><button type="button" class="dv-addbtn" data-dv-add="${esc(parentId)}">+ bullet</button></li></ul>`;
   const sec = (s) => {
-    if (s.kind === "skills") return `<h2>${esc(s.title)}</h2>${s.rows.map(row => `<div class="dv-skill">${ed(`row|${row.id}|label`, row.label, "b")}<b>:</b> ${ed(`row|${row.id}|text`, row.text)}</div>`).join("")}`;
-    if (s.rows) return `<h2>${esc(s.title)}</h2>${s.rows.map(row => `<div class="dv-line">${ed(`row|${row.id}|text`, row.text)}<span class="dv-dates">${ed(`row|${row.id}|dates`, row.dates)}</span></div>`).join("")}`;
-    return `<h2>${esc(s.title)}</h2>${s.entries.map(e => `<div class="dv-entry">
-      <div class="dv-line">${ed(`entry|${e.id}|org`, e.org, "span", "dv-org")}<span class="dv-sep">|</span>${ed(`entry|${e.id}|title`, e.title, "span", "dv-title")}<span class="dv-dates">${ed(`entry|${e.id}|dates`, e.dates)}</span></div>
+    if (s.kind === "skills") return `<h2>${esc(s.title)}</h2>${s.rows.map(row => `<div class="dv-skill">${ed(`row|${row.id}|label`, row.label, "span", "dv-skl")}${ed(`row|${row.id}|text`, row.text, "span", "dv-skt")}</div>`).join("")}`;
+    if (s.rows) return `<h2>${esc(s.title)}</h2>${s.rows.map(row => `<div class="dv-line dv-edu">${ed(`row|${row.id}|text`, row.text)}<span class="dv-dates em">${ed(`row|${row.id}|dates`, row.dates)}</span></div>`).join("")}`;
+    return `<h2>${esc(s.title)}</h2>${s.entries.map(e => `<div class="dv-entry${s.kind === "projects" ? " proj" : ""}">
+      <div class="dv-line">${ed(`entry|${e.id}|org`, e.org, "span", "dv-org")}${e.title ? '<span class="dv-sep">|</span>' : ""}${ed(`entry|${e.id}|title`, e.title, "span", "dv-title")}<span class="dv-dates">${ed(`entry|${e.id}|dates`, e.dates)}</span></div>
       ${e.description || s.kind === "experience" ? `<div class="dv-desc">${ed(`entry|${e.id}|description`, e.description || "", "span", "", "Italic description line")}</div>` : ""}
       ${e.bullets.length || !(e.roles || []).length ? bullets(e.bullets, e.id) : ""}
-      ${(e.roles || []).map(ro => `<div class="dv-line dv-role">${ed(`role|${ro.id}|title`, ro.title)}<span class="dv-dates">${ed(`role|${ro.id}|dates`, ro.dates)}</span></div>${bullets(ro.bullets, ro.id)}`).join("")}
+      ${(e.roles || []).map(ro => `<div class="dv-line dv-role">${ed(`role|${ro.id}|title`, ro.title)}<span class="dv-dates em">${ed(`role|${ro.id}|dates`, ro.dates)}</span></div>${bullets(ro.bullets, ro.id)}`).join("")}
     </div>`).join("")}`;
   };
   const conflicts = [...UI.conflicts.keys()].filter(k => UI.pending.get(k)?.doc === doc.id).length;
@@ -1380,12 +1356,13 @@ function appDocHtml(doc, r) {
       <div class="row"><button type="button" class="small" data-prop="preview" data-id="${esc(p.id)}">Preview page</button><button type="button" class="small primary" data-prop="accept" data-id="${esc(p.id)}">Accept</button><button type="button" class="small" data-prop="accept-commit" data-id="${esc(p.id)}">Accept &amp; commit</button><button type="button" class="small danger" data-prop="reject" data-id="${esc(p.id)}">Reject</button></div></div>`).join("")}</div>` : "";
   const fit = fitFor(r.j.id, doc);
   return `${coverageHtml(fit)}<div class="dv-bar">${fitNote}${conflicts ? `<span class="pill warn">${conflicts} edit conflict(s): <a href="#" data-app-mode="edit">resolve in Fields</a></span>` : ""}<span class="spacer"></span>
-      <span class="meta dv-legend"><span class="dv-key proposed">proposed wording</span><span class="dv-key edited">edited</span> Hover a bullet for reasons &amp; alternatives · click text to edit · Enter adds a bullet</span></div>
+      <span class="meta dv-legend">Hover a bullet for reasons &amp; alternatives · click text to edit · Enter adds a bullet</span>
+      <button type="button" class="small" data-dv-marks aria-pressed="${Boolean(UI.dvMarks)}" title="Underline proposed (uncurated) wordings, edited wordings and metric warnings">Review marks</button>${UI.dvMarks ? '<span class="meta dv-legend"><span class="dv-key proposed">proposed</span><span class="dv-key edited">edited</span><span class="dv-key lint">metric warning</span></span>' : ""}</div>
     ${props}
-    <div class="dv-paper" data-docview="${esc(doc.id)}">
+    <div class="dv-paper${UI.dvMarks ? " marks" : ""}" data-docview="${esc(doc.id)}">
       <div class="dv-intro" data-pop="intro">${ed("top|name", c.name, "h1")}${ed("top|headline", c.headline, "div", "dv-headline")}
-      <div class="dv-contact">${c.contact.map((x, i) => ed(`contact|${i}`, x.text, "span")).join('<span class="dv-sep">·</span>')}</div>
-      <hr>${ed("top|summary", c.summary, "p", "dv-summary")}</div>
+      <div class="dv-contact">${c.contact.map((x, i) => ed(`contact|${i}`, x.text, "span")).join('<span class="dv-dot">•</span>')}</div>
+      ${ed("top|summary", c.summary, "p", "dv-summary")}</div>
       ${c.sections.map(sec).join("")}
     </div>`;
 }
@@ -1419,34 +1396,21 @@ function popBulletHtml(doc, id, r) {
   const mine = ctx ? scoreVariantFor({ text: b.text, ranking: v?.ranking }, ctx) : { hits: [], fits: [], score: 0 };
   const fit = fitFor(r.j.id, doc);
   const tl = (id) => fit?.themes.find(t => t.id === id)?.short || id;
-  const vfit = (x) => fit?.variants?.[x.id];
   const myThemes = (fit?.coverage?.bullets?.[b.id] || []).filter(t => fit.themes.some(x => x.id === t));
-  const used = new Set(); for (const s of doc.working.content.sections) for (const e of s.entries || []) for (const x of [...e.bullets, ...(e.roles || []).flatMap(ro => ro.bullets)]) if (x.achievement) used.add(x.achievement);
-  const altsSame = exp && info.achId ? [...S.variants.values()].filter(x => x.experience === exp.id && x.achievement === info.achId && x.status !== "retired" && x.text !== b.text) : [];
-  const others = exp ? exp.achievements.filter(a => !used.has(exp.id + "/" + a.id)).map(a => {
-    const vs = [...S.variants.values()].filter(x => x.experience === exp.id && x.achievement === a.id && x.status !== "retired");
-    const best = vs.map(x => ({ x, s: ctx ? scoreVariantFor(x, ctx) : { score: 0, fits: [], hits: [] } })).sort((p, q) => q.s.score - p.s.score)[0];
-    return best ? { a, ...best } : null;
-  }).filter(Boolean).sort((p, q) => ((fit?.variants?.[q.x.id]?.relevance || 0) - (fit?.variants?.[p.x.id]?.relevance || 0)) || q.s.score - p.s.score).slice(0, 5) : [];
-  const altRow = (x, mode) => { const s = ctx ? scoreVariantFor(x, ctx) : { score: 0, fits: [], hits: [] };
-    const pick = esc(JSON.stringify({ text: x.text, variant: x.id, achievement: x.experience + "/" + x.achievement }));
-    return `<div class="dv-alt" data-ghost="bullet|${esc(b.id)}" data-ghost-text="${esc(x.text)}">
-      <div>${esc(x.text)}</div>
-      <div class="row">${(vfit(x)?.themes || []).map(t => `<span class="pill theme covered">${esc(tl(t))}</span>`).join("")}${rankBadge(x)}<span class="pill ${x.status === "curated" ? "ok" : "warn"}">${esc(x.status)}</span>${s.fits.length ? `<span class="meta">fits ${esc(s.fits.map(l => LANE_LABEL[l]).join(", "))}</span>` : ""}<span class="meta">match ${s.score}${s.hits.length ? " · " + esc(s.hits.slice(0, 6).join(", ")) : ""}</span>
-      <span class="spacer"></span><button type="button" class="small" data-pa="preview" data-pick="${pick}" data-mode="${mode}">Page preview</button><button type="button" class="small primary" data-pa="use" data-pick="${pick}" data-mode="${mode}">${mode === "add" ? "Add below" : "Use"}</button>${mode === "replace-other" ? `<button type="button" class="small" data-pa="use" data-pick="${pick}" data-mode="add">Add below</button>` : ""}</div></div>`; };
-  const wordings = (ach?.draft_wordings || []).filter(w => w.text !== b.text);
+  const only = myThemes.filter(t => { const c = fit?.coverage?.themes.find(x => x.id === t); return c && c.covered_by.length === 1; });
   const issues = lintCache.sha === doc.working.content_sha256 ? lintCache.issues.filter(i => i.key.endsWith("/" + b.id)) : [];
-  return `<div class="dv-pop-head"><b>Why this bullet</b><span class="spacer"></span>${POP.pinned ? "" : '<span class="meta">click ⋮ to pin</span>'}<button type="button" class="small" data-pa="close" title="Close (Esc)">✕</button></div>
-    <div class="row">${v ? rankBadge(v) : '<span class="pill">not from the library</span>'}${v ? `<span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}${v.status === "proposed" ? " · not yet curated" : ""}</span>` : ""}${v && v.text !== b.text ? '<span class="pill warn">edited from library wording</span>' : ""}</div>
-    ${fit ? (myThemes.length ? `<p>Answers from the ad: ${myThemes.map(t => `<span class="pill theme covered">${esc(tl(t))}</span>`).join(" ")}</p>` : `<p class="lint">Doesn't answer any of the ad's requirements — consider a wording below.</p>`) : ""}
-    <p>${choice ? `Picked by library assembly with match <b>${choice.score}</b> (rank #${choice.rank}${choice.fit?.length ? `, fits ${esc(choice.fit.map(l => LANE_LABEL[l] || l).join(", "))}` : ""}).` : `Match for this job: <b>${mine.score}</b>${mine.fits.length ? `, fits ${esc(mine.fits.map(l => LANE_LABEL[l]).join(", "))}` : ""}.`}
+  const st = chState("pop", { host: "pop", doc: doc.id, bid: b.id, job: r.j.id });
+  return `<div class="dv-pop-head"><b>Why this bullet</b><span class="spacer"></span>${POP.pinned ? "" : '<span class="meta">click ⋮ to pin · ↓ to choose</span>'}<button type="button" class="small" data-pa="close" title="Close (Esc)">✕</button></div>
+    <div class="row">${v ? rankBadge(v) : '<span class="pill">not from the library</span>'}${v ? `<span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}${v.status === "proposed" ? " · not yet curated" : ""}</span>` : ""}${v && v.text !== b.text ? '<span class="pill warn">edited from library wording</span>' : ""}<span class="meta">${wordCount(b.text)} words · ${measureLines(b.text)} line${measureLines(b.text) > 1 ? "s" : ""}</span></div>
+    ${fit ? (myThemes.length ? `<p>Answers from the ad: ${myThemes.map(t => `<span class="pill theme covered"${only.includes(t) ? ' title="Only this bullet shows it on the page"' : ""}>${esc(tl(t))}${only.includes(t) ? " ·only" : ""}</span>`).join(" ")}</p>` : `<p class="lint">Doesn't answer any of the ad's requirements — consider a wording below.</p>`) : ""}
+    <p class="meta">${choice ? `Picked by library assembly with match <b>${choice.score}</b> (rank #${choice.rank}${choice.fit?.length ? `, fits ${esc(choice.fit.map(l => LANE_LABEL[l] || l).join(", "))}` : ""}).` : `Match for this job: <b>${mine.score}</b>${mine.fits.length ? `, fits ${esc(mine.fits.map(l => LANE_LABEL[l]).join(", "))}` : ""}.`}
       ${mine.hits.length ? `Shares <b>${mine.hits.length}</b> term${mine.hits.length > 1 ? "s" : ""} with the ad (highlighted on the left): ${mine.hits.map(h => `<mark>${esc(h)}</mark>`).join(" ")}` : "Shares no distinctive terms with the ad."}</p>
-    ${v?.ranking?.assessment ? `<p class="dv-assess"><b>Ranking note.</b> ${esc(v.ranking.assessment)}</p>` : ""}
-    ${ach || v?.evidence ? `<p class="meta"><b>Evidence:</b> ${esc([ach?.evidence, v?.evidence].filter(Boolean).join(" — ").slice(0, 420))}</p>` : '<p class="meta">No linked evidence. Cite it before using new numbers.</p>'}
+    <details class="dv-evidence" data-pop-why${UI.popWhyOpen ? " open" : ""}><summary class="meta">${v?.ranking?.assessment ? "Ranking note &amp; evidence" : "Evidence"}</summary>
+      ${v?.ranking?.assessment ? `<p class="dv-assess"><b>Ranking note.</b> ${esc(v.ranking.assessment)}</p>` : ""}
+      ${ach || v?.evidence ? `<p class="meta"><b>Evidence:</b> ${esc([ach?.evidence, v?.evidence].filter(Boolean).join(" — ").slice(0, 420))}</p>` : '<p class="meta">No linked evidence. Cite it before using new numbers.</p>'}</details>
     ${issues.map(i => `<div class="lint">⚠ ${esc(i.message)}</div>`).join("")}
-    ${altsSame.length ? `<h4>Other wordings of this achievement (${altsSame.length}) <span class="meta">hover to see it in place</span></h4>${altsSame.sort((p, q) => rankOf(p) - rankOf(q)).map(x => altRow(x, "replace")).join("")}` : ""}
-    ${others.length ? `<h4>Other ${esc(exp.organisation_or_project)} achievements not on the page</h4>${others.map(o => altRow(o.x, "replace-other")).join("")}` : ""}
-    ${wordings.length ? `<details><summary class="meta">${wordings.length} historical wording${wordings.length > 1 ? "s" : ""} from earlier résumés</summary>${wordings.map(w => `<div class="dv-alt" data-ghost="bullet|${esc(b.id)}" data-ghost-text="${esc(w.text)}"><div>${esc(w.text)}</div><div class="row"><span class="meta">${esc((w.sources || []).map(s => s.document).join(", "))}</span><span class="spacer"></span><button type="button" class="small primary" data-pa="use" data-pick="${esc(JSON.stringify({ text: w.text, achievement: b.achievement }))}" data-mode="replace">Use</button></div></div>`).join("")}</details>` : ""}
+    <h4 class="ch-title">Replace with… <span class="meta">ranked for this job · hover or ↑↓ to see it in place</span></h4>
+    ${chooserHtml(st)}
     <div class="dv-ask"><textarea rows="2" data-pa-ask placeholder="Ask the AI to rework this bullet, e.g. lead with the outcome; mention Kotlin"></textarea>
       <div class="row"><button type="button" class="small primary" data-pa="ask">Send to AI agent</button><span class="spacer"></span><button type="button" class="small" data-pa="move" data-delta="-1" title="Move up">↑</button><button type="button" class="small" data-pa="move" data-delta="1" title="Move down">↓</button><button type="button" class="small danger" data-pa="delete">Delete</button></div></div>`;
 }
@@ -1463,22 +1427,34 @@ function showPop(target, pinned = false) {
   const r = appSel(); const doc = r?.doc; if (!doc) return;
   const key = target.dataset.pop || target.dataset.pin;
   const el = popEl();
+  const same = POP.key === key && !el.hidden;
+  if (!same) UI.ch.delete("pop"); // a fresh card starts at the top: no filter, first option selected
   const html = key === "intro" ? popIntroHtml(doc) : popBulletHtml(doc, key.slice(7), r);
   if (!html) return hidePop();
-  POP.key = key; POP.pinned = pinned || (POP.pinned && POP.key === key);
+  POP.key = key; POP.pinned = pinned || (POP.pinned && same);
+  // keep the chooser's focus, caret and scroll across re-renders (live updates, fit results)
+  const a = document.activeElement, fk = same && a && el.contains(a) ? a.dataset.key : null, caret = fk ? [a.selectionStart, a.selectionEnd] : null, sc = same ? el.scrollTop : 0;
   el.innerHTML = html; el.hidden = false; el.classList.toggle("pinned", POP.pinned);
+  el.scrollTop = sc;
   $$(".dv-b.hot").forEach(x => x.classList.remove("hot"));
   const anchor = key === "intro" ? target : target.closest("li") || target; anchor.classList.add("hot");
   const rect = anchor.getBoundingClientRect(), pane = $("[data-app-res]").getBoundingClientRect();
-  const w = Math.min(600, pane.width - 24); el.style.width = w + "px";
-  el.style.left = Math.max(pane.left + 12, Math.min(rect.left, pane.right - w - 12)) + "px";
-  // never cover the bullet itself: use the side with more room and shrink to fit it
-  const floor = Math.max(pane.top, 8), below = window.innerHeight - rect.bottom - 14, above = rect.top - floor - 8;
-  const useBelow = below >= Math.min(el.scrollHeight, 320) || below >= above;
+  const narrow = pane.width < 420, L = narrow ? 8 : pane.left + 12, R = narrow ? window.innerWidth - 8 : pane.right - 12;
+  const w = Math.min(620, R - L); el.style.width = w + "px";
+  el.style.left = Math.max(L, Math.min(rect.left, R - w)) + "px";
+  // never cover the bullet itself: use the side with more room and shrink to fit it. Below, leave room for the
+  // in-place preview of an option to grow the bullet; above, anchor by the bottom edge so the card grows upwards.
+  const ch = key !== "intro" ? UI.ch.get("pop") : null;
+  const zoom = Number(anchor.closest(".dv-paper")?.style.zoom) || 1;
+  const reserve = ch ? Math.min(4, ch.maxGrow || 0) * (parseFloat(getComputedStyle(anchor).lineHeight) || 15) * zoom : 0;
+  const floor = Math.max(pane.top, 8), below = window.innerHeight - rect.bottom - 14 - reserve, above = rect.top - floor - 8;
+  const useBelow = below >= Math.min(el.scrollHeight, 360) || below >= above;
   const room = Math.max(160, useBelow ? below : above);
-  el.style.maxHeight = Math.min(room, window.innerHeight * 0.7) + "px";
-  const h = Math.min(el.scrollHeight, room);
-  el.style.top = (useBelow ? rect.bottom + 6 : Math.max(floor, rect.top - h - 6)) + "px";
+  el.style.maxHeight = Math.min(room, window.innerHeight * 0.8) + "px";
+  if (useBelow) { el.style.top = (rect.bottom + 6 + reserve) + "px"; el.style.bottom = "auto"; }
+  else { el.style.top = "auto"; el.style.bottom = (window.innerHeight - rect.top + 6) + "px"; }
+  if (fk) { const f = el.querySelector(`[data-key="${CSS.escape(fk)}"]`); if (f) { f.focus({ preventScroll: true }); try { f.setSelectionRange(...caret); } catch {} } }
+  else if (POP.pinned && !el.contains(document.activeElement)) el.querySelector("[data-ch-q]")?.focus({ preventScroll: true });
   if (key !== "intro") { const ctx = jobCtx(r.j.id); const f = findBullet(doc.working.content, key.slice(7)); highlightAd(ctx && f ? [...toks(f.b.text)].filter(w => ctx.jt.has(w) && !TERM_SKIP.has(w)) : []); }
 }
 let ghosted = null;
@@ -1557,6 +1533,7 @@ function setupDocView() {
     clearTimeout(POP.showT); if (!POP.pinned) POP.hideT = setTimeout(hidePop, 300);
   });
   root.addEventListener("click", guard(async (e) => {
+    if (e.target.closest("[data-dv-marks]")) { UI.dvMarks = !UI.dvMarks; lsSet("wb.dvMarks", UI.dvMarks); return renderApplications(); }
     const pin = e.target.closest("[data-pin]"); if (pin) { e.preventDefault(); return showPop(pin, true); }
     const add = e.target.closest("[data-dv-add]");
     if (add) { const x = await structural([{ op: "insertBullet", parent: add.dataset.dvAdd, text: "" }]); UI.focusAfter = "bullet|" + x.created_ids?.[0]; return renderApplications(); }
@@ -1567,6 +1544,10 @@ function setupDocView() {
   root.addEventListener("focusout", (e) => {
     const el = e.target.closest?.("[data-ed]"); if (!el) return;
     const k = el.dataset.ed; if (UI.pending.has(k)) { clearTimeout(saveTimers.get(k)); flush(k); }
+    if (k.startsWith("bullet|") && !el.textContent.trim()) {
+      const id = k.slice(7); UI.pending.delete(k); UI.conflicts.delete(k);
+      setTimeout(() => { const t = document.activeElement?.dataset?.ed; if (t !== k) structural([{ op: "deleteBullet", bullet: id }]).catch(() => {}); }, 30);
+    }
     setTimeout(() => { if (!document.activeElement?.closest?.("[data-docview]")) renderApplications(); }, 0);
   });
   root.addEventListener("paste", (e) => { const el = e.target.closest?.("[data-ed]"); if (!el) return; e.preventDefault(); document.execCommand("insertText", false, (e.clipboardData.getData("text/plain") || "").replace(/\s*\n\s*/g, " ")); });
@@ -1615,7 +1596,7 @@ function fitFor(jobId, doc) {
   if (!c) {
     UI.fit.set(key, "loading");
     api("GET", `/api/fit?job=${encodeURIComponent(jobId)}&ref=${encodeURIComponent(doc.id + "@working")}`)
-      .then(r => { UI.fit.set(key, r); if (UI.tab === "applications") renderApplications(); })
+      .then(r => { UI.fit.set(key, r); if (UI.tab === "applications") renderApplications(); else scheduleRender(["doc"]); chRefresh(); })
       .catch(() => UI.fit.delete(key));
   }
   // while loading, reuse the latest report for this job so the strip doesn't flicker
@@ -1628,6 +1609,379 @@ function coverageHtml(fit) {
   return `<div class="cov" aria-label="What the ad asks for">${ts.map(t => `<span class="cov-chip ${esc(t.status)}" data-cov="${esc(t.id)}" style="--w:${Math.max(0.35, t.weight)}"
       title="${esc(t.label)} · ad weight ${t.weight}${t.in_title ? " (in the title)" : ""} · ad says: ${esc((t.terms || []).join(", "))}\n${t.status === "covered" ? `Covered by ${t.covered_by.length} bullet(s)` : t.status === "skills-only" ? "Only in Skills — no bullet shows it" : "Not shown anywhere on the page"}">
       ${t.status === "covered" ? "✓" : t.status === "skills-only" ? "◐" : "⚠"} ${esc(t.short || t.label)}${t.status === "covered" ? ` <b>${t.covered_by.length}</b>` : ""}</span>`).join("")}</div>`;
+}
+
+// ======================= BULLET CHOOSER =======================
+// One chooser for replacement bullets, shared by the Document view hover card (host "pop"), the "Library…"
+// picker in Fields / the Résumés editor ("modal") and Library suggestions ("sugg:<job>"). Options are ranked
+// for the job from /api/fit: the weight of the ad requirements an option answers, plus extra credit for
+// requirements the page doesn't show in any bullet yet, minus requirements only the current bullet covers;
+// your reviewed rank breaks ties. Retired variants (and historical wordings identical to them) never appear.
+// Nothing changes until Use; Use offers Undo (a reverse setBullet / deleteBullet with expect).
+UI.ch = new Map();       // chooser id -> state {host, doc, bid, job, q, hist, sel, open, all, checks}
+UI.fitText = new Map();  // job|text -> {themes, relevance} | "loading"
+let fitTextsOk = true;   // false when the server predates POST /api/fit/texts (then historical wordings show no chips)
+const STACK_IDS = ["python", "java", "typescript"];
+const wordCount = (t) => String(t || "").split(/\s+/).filter(Boolean).length;
+const CH_LIMIT = 6;      // "different achievement" rows shown before "Show all"
+function chState(id, init) {
+  let s = UI.ch.get(id);
+  if (!s || s.doc !== init.doc || s.bid !== init.bid || s.job !== init.job) { s = { id, q: "", hist: Boolean(UI.chHist), sel: 0, open: null, all: false, checks: new Map(), ...init }; UI.ch.set(id, s); }
+  return s;
+}
+function fitTextGet(job, text, need) {
+  if (!job || !text) return null;
+  const v = UI.fitText.get(job + "|" + text);
+  if (v && v !== "loading") return v;
+  if (!v && fitTextsOk) need.push(text);
+  return null;
+}
+function fitTextFetch(job, need) {
+  const texts = [...new Set(need)]; if (!texts.length) return;
+  texts.forEach(t => UI.fitText.set(job + "|" + t, "loading"));
+  api("POST", "/api/fit/texts", { job, texts })
+    .then(r => { texts.forEach((t, i) => UI.fitText.set(job + "|" + t, r.texts[i] || { themes: [], relevance: 0 })); chRefresh(); })
+    .catch(() => { fitTextsOk = false; texts.forEach(t => UI.fitText.delete(job + "|" + t)); chRefresh(); });
+}
+/** Lines a bullet takes on the page, measured in a hidden, unzoomed copy of the Document view's paper
+ *  (which mirrors the exported layout at a fixed width), so the count doesn't depend on the pane's zoom. */
+function measureLines(text) {
+  const k = text, c = measureLines.c;
+  if (c.has(k)) return c.get(k);
+  if (c.size > 3000) c.clear();
+  let box = measureLines.box;
+  if (!box) { box = measureLines.box = document.createElement("div"); box.className = "dv-paper dv-measure"; box.setAttribute("aria-hidden", "true"); box.innerHTML = '<ul><li class="dv-b"><span class="dv-bt"></span></li></ul>'; document.body.append(box); }
+  const li = box.querySelector("li"); li.firstChild.textContent = text;
+  const lh = parseFloat(getComputedStyle(li).lineHeight) || 17;
+  const n = Math.max(1, Math.round(li.getBoundingClientRect().height / lh));
+  c.set(k, n); return n;
+}
+measureLines.c = new Map();
+function chModel(st) {
+  const doc = S.docs.get(st.doc); if (!doc) return null;
+  const content = doc.working.content;
+  const fit = st.job ? fitFor(st.job, doc) : null;
+  const W = new Map((fit?.themes || []).map(t => [t.id, t]));
+  const cov = new Map((fit?.coverage?.themes || []).map(t => [t.id, t]));
+  const need = [];
+  const all = [];
+  for (const s of content.sections) for (const e of s.entries || []) { for (const b of e.bullets) all.push({ b, e }); for (const r of e.roles || []) for (const b of r.bullets) all.push({ b, e, r }); }
+  const usedAch = new Set(all.map(x => x.b.achievement).filter(Boolean));
+  const stackCache = new Map();
+  const stackOf = (e) => {
+    if (!e) return [];
+    if (stackCache.has(e.id)) return stackCache.get(e.id);
+    let out = [];
+    if (e.description) {
+      const tf = fitTextGet(st.job, e.description, need);
+      if (tf) out = tf.themes.filter(t => STACK_IDS.includes(t));
+      else { const bs = all.filter(x => x.e === e).map(x => fit?.coverage?.bullets?.[x.b.id] || []); out = STACK_IDS.filter(t => W.has(t) && bs.length && bs.every(ts => ts.includes(t))); }
+    }
+    stackCache.set(e.id, out); return out;
+  };
+  const curOf = (bid) => {
+    const f = all.find(x => x.b.id === bid); if (!f) return null;
+    const v = f.b.variant ? S.variants.get(f.b.variant) : null;
+    return { ...f, bid, text: f.b.text, v, rank: v?.ranking?.rank ?? null, themes: (fit?.coverage?.bullets?.[bid] || []).filter(t => W.has(t)) };
+  };
+  const retiredText = new Set([...S.variants.values()].filter(v => v.status === "retired").map(v => v.text));
+  const opts = [], hist = [];
+  let cur = null;
+  if (st.bid) {
+    cur = curOf(st.bid); if (!cur) return null;
+    const info = bulletInfo(doc, st.bid); const exp = info?.exp, achId = info?.achId;
+    if (exp) {
+      for (const v of S.variants.values()) {
+        if (v.experience !== exp.id || v.status === "retired" || v.text === cur.text) continue;
+        const same = v.achievement === achId;
+        if (!same && usedAch.has(exp.id + "/" + v.achievement)) continue;
+        opts.push({ key: "v:" + v.id, kind: "variant", v, text: v.text, variant: v.id, achievement: exp.id + "/" + v.achievement, status: v.status, rank: v.ranking?.rank ?? null, group: same ? "same" : "other", target: cur });
+      }
+      const seen = new Set([...S.variants.values()].map(v => v.text)); // includes retired variants, so their wording never comes back as "historical"
+      for (const a of exp.achievements) {
+        const same = a.id === achId; if (!same && usedAch.has(exp.id + "/" + a.id)) continue;
+        for (const w of a.draft_wordings || []) {
+          if (seen.has(w.text) || retiredText.has(w.text) || w.text === cur.text) continue; seen.add(w.text);
+          hist.push({ key: "h:" + a.id + ":" + hist.length, kind: "historical", w, text: w.text, variant: null, achievement: exp.id + "/" + a.id, status: "historical", rank: null, group: same ? "same" : "other", target: cur, src: (w.sources || []).map(s => s.document + (s.paragraph != null ? " ¶" + s.paragraph : "")).join(", ") });
+        }
+      }
+    }
+    st.exp = exp?.organisation_or_project || "";
+  } else {
+    for (const x of suggestionsFor(doc, st.job)) {
+      if (x.v.status === "retired") continue;
+      const t = x.bullet ? curOf(x.bullet.id) : null;
+      opts.push({ key: "v:" + x.v.id, kind: "variant", v: x.v, text: x.v.text, variant: x.v.id, achievement: x.v.experience + "/" + x.v.achievement, status: x.v.status, rank: x.v.ranking?.rank ?? null, group: t ? "reword" : "add", target: t, org: S.experiences.get(x.v.experience)?.organisation_or_project || x.v.experience });
+    }
+  }
+  const w = (t) => W.get(t)?.weight || 0, sum = (ts) => ts.reduce((s, t) => s + w(t), 0);
+  const annotate = (o) => {
+    let th = null;
+    if (o.variant && fit?.variants?.[o.variant] && S.variants.get(o.variant)?.text === o.text) th = fit.variants[o.variant].themes;
+    else { const tf = fitTextGet(st.job, o.text, need); if (tf) th = tf.themes; }
+    o.known = Boolean(fit) && th != null;
+    const stack = o.target ? stackOf(o.target.e) : [];
+    o.themes = [...new Set([...(th || []), ...stack])].filter(t => W.has(t)).sort((a, b) => w(b) - w(a));
+    const ct = o.target ? o.target.themes : [];
+    o.gains = o.themes.filter(t => !ct.includes(t));
+    o.loses = o.known ? ct.filter(t => !o.themes.includes(t)) : [];
+    o.fills = o.gains.filter(t => (cov.get(t)?.status || "gap") !== "covered");
+    o.only = o.loses.filter(t => { const c = cov.get(t); return c && c.covered_by.length === 1 && c.covered_by[0] === o.target.bid; });
+    o.net = Math.round((sum(o.themes) + sum(o.fills) - sum(o.only)) * 100) / 100;
+    o.dw = wordCount(o.text) - (o.target ? wordCount(o.target.text) : 0);
+  };
+  opts.forEach(annotate);
+  const histOn = st.hist;
+  if (histOn) hist.forEach(annotate);
+  if (cur) cur.net = Math.round(sum(cur.themes) * 100) / 100;
+  if (st.job) fitTextFetch(st.job, need);
+  const cmp = (a, b) => (b.net - a.net) || ((a.rank ?? 999) - (b.rank ?? 999)) || ((a.status === "curated" ? 0 : 1) - (b.status === "curated" ? 0 : 1)) || ((a.kind === "historical") - (b.kind === "historical"));
+  const list = [...opts, ...(histOn ? hist : [])].sort(cmp);
+  for (const o of list) o.why = chWhy(o, cur, fit, W, cov);
+  return { doc, fit, W, cov, cur, list, histCount: hist.length, hist, cmp };
+}
+function chWhy(o, cur, fit, W, cov) {
+  const L = (ts) => { const n = ts.map(t => W.get(t)?.short || t); return n.length <= 1 ? n.join("") : n.slice(0, -1).join(", ") + " and " + n[n.length - 1]; };
+  const rankTxt = () => o.rank != null && cur?.rank != null && o.rank !== cur.rank ? (o.rank < cur.rank ? `ranked higher (#${o.rank} vs #${cur.rank})` : `ranked lower (#${o.rank} vs #${cur.rank})`) : o.rank != null && cur && cur.rank == null ? `ranked #${o.rank}` : "";
+  if (!fit) return [o.rank != null ? `Ranked #${o.rank}` : o.kind === "historical" ? "Historical wording" : "Unranked", "no target job, so ordered by your rank"].join("; ");
+  if (!o.known) return o.kind === "historical" && !fitTextsOk ? "Requirements not checked for historical wordings on this server" : "Checking requirements…";
+  const parts = [];
+  const gap = o.fills.filter(t => (cov.get(t)?.status || "gap") === "gap"), sk = o.fills.filter(t => cov.get(t)?.status === "skills-only");
+  if (gap.length) parts.push(`covers ${L(gap)}, which nothing else on the page does`);
+  if (sk.length) parts.push(`shows ${L(sk)} in a bullet (now only in Skills)`);
+  if (o.only.length) parts.push(`drops ${L(o.only)}, which only the current bullet covers`);
+  if (!parts.length) {
+    const more = o.gains.filter(t => !o.fills.includes(t));
+    if (more.length && o.loses.length) parts.push(`trades ${L(o.loses)} for ${L(more)} (all still shown elsewhere)`);
+    else if (more.length) parts.push(`adds ${L(more)} (already shown elsewhere)`);
+    else if (o.loses.length) parts.push(`answers less: loses ${L(o.loses)} (still shown elsewhere)`);
+    else if (o.themes.length) parts.push(o.target ? "answers the same requirements as the current bullet" : `answers ${L(o.themes)}`);
+    else parts.push("answers none of the ad's requirements");
+    const r = rankTxt(); if (r) parts.push(r);
+  }
+  const s = parts.slice(0, 2).join("; ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+const CH_GROUPS = {
+  same: (st) => "Same achievement — other wordings",
+  other: (st) => `Different ${st.exp ? esc(st.exp) + " " : ""}achievement — replaces this one`,
+  reword: () => "Rewords a bullet already on the page",
+  add: () => "Adds a new bullet",
+};
+function chooserHtml(st) {
+  const m = chModel(st); if (!m) return '<p class="meta">This bullet is no longer in the working copy.</p>';
+  const rr = UI.appRender.get(st.doc)?.r;
+  const page = rr && rr.content_sha256 === m.doc.working.content_sha256 ? (rr.one_page ? '<span class="pill ok" title="The working copy fits one page now">page fits now</span>' : `<span class="pill warn">${rr.page_count} pages now</span>`) : "";
+  const curRow = m.cur && st.host !== "pop" ? `<div class="ch-cur"><span class="meta">Current</span> <span>${esc(m.cur.text)}</span>
+      <div class="ch-sub">${m.cur.v?.ranking ? `<span class="pill rank ${esc(m.cur.v.ranking.band)}">#${m.cur.v.ranking.rank}</span>` : ""}${m.cur.themes.map(t => `<span class="ch-chip has">${esc(m.W.get(t)?.short || t)}</span>`).join("")}<span class="meta">${wordCount(m.cur.text)} words</span></div></div>` : "";
+  return `<div class="ch" data-chooser="${esc(st.id)}">
+    ${curRow}
+    <div class="ch-tools"><input type="search" class="compact" data-ch-q data-key="chq:${esc(st.id)}" placeholder="Filter by words or requirement…" aria-label="Filter options" aria-controls="chl-${esc(st.id)}" value="${esc(st.q)}">
+      ${m.histCount ? `<label class="inline meta ch-hist"><input type="checkbox" data-ch-hist${st.hist ? " checked" : ""}> historical wordings (${m.histCount})</label>` : ""}${page}</div>
+    <div class="ch-list" data-ch-list role="listbox" id="chl-${esc(st.id)}" aria-label="Replacement options">${chListHtml(st, m)}</div>
+    <div class="meta ch-keys"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> use${st.bid ? " · <kbd>Shift</kbd>+<kbd>Enter</kbd> add below" : ""} · <kbd>→</kbd> details · <kbd>Esc</kbd> close</div>
+  </div>`;
+}
+function chListHtml(st, m) {
+  const q = st.q.trim().toLowerCase();
+  const match = (o) => !q || `${o.text} ${o.variant || ""} ${o.status} ${o.src || ""} ${o.themes.map(t => (m.W.get(t)?.short || "") + " " + (m.W.get(t)?.label || "")).join(" ")}`.toLowerCase().includes(q);
+  const shown = m.list.filter(match);
+  const best = m.fit && shown.length ? shown[0] : null;
+  const better = best && (!m.cur || best.net > m.cur.net);
+  const flat = [];
+  let maxGrow = 0, html = "";
+  const groups = st.bid ? ["same", "other"] : ["reword", "add"];
+  for (const g of groups) {
+    let rows = shown.filter(o => o.group === g);
+    if (!rows.length) continue;
+    const total = rows.length;
+    if (g === "other" && !q && !st.all && rows.length > CH_LIMIT) rows = rows.slice(0, CH_LIMIT);
+    html += `<div class="ch-group" role="group" aria-label="${CH_GROUPS[g](st)}"><div class="ch-gh">${CH_GROUPS[g](st)} <span class="meta">${total}</span></div>`;
+    for (const o of rows) {
+      const i = flat.length; flat.push(o);
+      html += chRowHtml(st, m, o, i, o === best ? (better ? "Best for this job" : "Top alternative") : "");
+      if (st.host === "pop" && o.target) maxGrow = Math.max(maxGrow, measureLines(o.target.text + " " + o.text, o.target.bid) - measureLines(o.target.text, o.target.bid));
+    }
+    if (rows.length < total) html += `<button type="button" class="small ch-all" data-ch-act="all">Show all ${total}</button>`;
+    html += "</div>";
+  }
+  st._flat = flat; st.maxGrow = maxGrow;
+  if (st.sel >= flat.length) st.sel = Math.max(0, flat.length - 1);
+  const hiddenHist = !st.hist && q ? m.hist.filter(o => o.text.toLowerCase().includes(q)).length : 0;
+  const note = best && !better && m.cur ? `<p class="meta ch-note">Nothing here answers more of this ad than the current bullet; options are ordered by requirements, then your rank.</p>` : "";
+  return note + (html || `<p class="meta">${q ? "No options match the filter." : st.bid ? "No other library wordings for this bullet." : "No variants share enough terms with this posting."}</p>`)
+    + (hiddenHist ? `<p class="meta">${hiddenHist} historical wording${hiddenHist > 1 ? "s" : ""} match — <a href="#" data-ch-act="hist">include them</a></p>` : "");
+}
+function chRowHtml(st, m, o, i, bestLabel) {
+  const sel = i === st.sel, open = st.open === o.key;
+  const lab = (t) => esc(m.W.get(t)?.short || t);
+  const ttl = (t, why) => esc(`${m.W.get(t)?.label || t} · ad weight ${m.W.get(t)?.weight ?? "?"}${why ? " · " + why : ""}`);
+  const chips = [
+    ...o.fills.map(t => `<span class="ch-chip fill" title="${ttl(t, (m.cov.get(t)?.status || "gap") === "gap" ? "not shown anywhere on the page yet" : "only in Skills now")}">+${lab(t)}</span>`),
+    ...o.themes.filter(t => !o.fills.includes(t)).map(t => `<span class="ch-chip has" title="${ttl(t, "already shown on the page")}">${lab(t)}</span>`),
+    ...o.only.map(t => `<span class="ch-chip lose" title="${ttl(t, "only the current bullet covers this; it would become a gap")}">−${lab(t)}</span>`),
+    ...o.loses.filter(t => !o.only.includes(t)).map(t => `<span class="ch-chip drop" title="${ttl(t, "the current bullet covers this; other bullets still do")}">−${lab(t)}</span>`),
+  ].join("");
+  const r = o.v?.ranking;
+  const rank = r ? `<span class="pill rank ${esc(r.band)}" title="${esc(`Your rank #${r.rank} of ${r.of} · ${r.band}${r.assessment ? " — " + r.assessment : ""}`)}">#${r.rank}</span>` : o.kind === "variant" ? '<span class="pill" title="Not in BULLET-RANKING.md">unranked</span>' : "";
+  const status = o.kind === "historical" ? `<span class="pill hist" title="${esc("From " + (o.src || "an earlier résumé"))}">historical</span>`
+    : o.status === "curated" ? '<span class="pill ok">curated</span>' : '<span class="pill warn proposed" title="Proposed wording that you haven\'t curated yet">proposed · uncurated</span>';
+  let delta = "";
+  if (o.target) {
+    const dl = measureLines(o.text, o.target.bid) - measureLines(o.target.text, o.target.bid);
+    delta = `<span class="ch-delta${dl > 0 ? " up" : dl < 0 ? " down" : ""}" title="${esc(`${o.dw >= 0 ? "+" : ""}${o.dw} words; ${dl >= 0 ? "+" : ""}${dl} line${Math.abs(dl) === 1 ? "" : "s"} on the page (estimated)`)}">${o.dw >= 0 ? "+" : "−"}${Math.abs(o.dw)}w${dl ? ` · ${dl > 0 ? "+" : "−"}${Math.abs(dl)} line${Math.abs(dl) > 1 ? "s" : ""}` : ""}</span>`;
+  } else delta = `<span class="ch-delta up" title="A new bullet">+${measureLines(o.text)} line${measureLines(o.text) > 1 ? "s" : ""}</span>`;
+  const ck = st.checks.get(o.key);
+  const doc = S.docs.get(st.doc);
+  const fitPill = ck === "loading" ? '<span class="meta">rendering…</span>' : ck && ck.sha === doc?.working.content_sha256 ? (ck.one ? '<span class="pill ok" title="Rendered with WordCraft">fits 1 page</span>' : `<span class="pill warn" title="Rendered with WordCraft">${ck.pages} pages</span>`) : "";
+  const ghostAttr = st.host === "pop" && o.target ? ` data-ghost="bullet|${esc(o.target.bid)}" data-ghost-text="${esc(o.text)}"` : "";
+  const target = !st.bid && o.target ? `<div class="meta">replaces: “${esc(o.target.text)}”</div>` : !st.bid ? `<div class="meta">adds to ${esc(o.org || "")}</div>` : "";
+  return `<div class="ch-row${sel ? " sel" : ""}${open ? " open" : ""}${bestLabel ? " best" : ""}${o.status === "proposed" ? " proposed" : ""}" role="option" aria-selected="${sel}" aria-expanded="${open}" id="cho-${esc(st.id)}-${i}" data-ch-i="${i}"${ghostAttr}>
+    <div class="ch-line">${bestLabel ? `<span class="ch-best">★ ${esc(bestLabel)}</span>` : ""}<span class="ch-text">${esc(o.text)}</span>${delta}${fitPill}
+      <button type="button" class="small primary" data-ch-act="use" data-i="${i}">${o.target ? "Use" : "Add"}</button></div>
+    <div class="ch-sub">${rank}${status}${chips}<span class="ch-why">${esc(o.why)}</span></div>
+    ${open ? `<div class="ch-more">${target}<div class="ch-diff">${o.target ? `<del>${esc(o.target.text)}</del> ` : ""}<ins>${esc(o.text)}</ins></div>
+      ${r?.assessment ? `<p class="meta"><b>Ranking note.</b> ${esc(r.assessment)}</p>` : ""}${o.kind === "historical" ? `<p class="meta">From ${esc(o.src || "an earlier résumé")}. Not a curated variant: check its numbers before using it.</p>` : ""}${o.status === "proposed" ? '<p class="meta">Proposed wording: not yet curated in the library.</p>' : ""}
+      <div class="row">${st.bid ? `<button type="button" class="small" data-ch-act="add" data-i="${i}">Add below instead</button>` : ""}<button type="button" class="small" data-ch-act="fit" data-i="${i}" title="Render the page with this change, without applying it">Check page fit</button><button type="button" class="small" data-ch-act="preview" data-i="${i}">Page preview</button><span class="spacer"></span>${o.variant ? `<code class="meta">${esc(o.variant)}</code>` : ""}</div></div>` : ""}
+  </div>`;
+}
+function chRenderList(root, st) {
+  const m = chModel(st); if (!m) return;
+  const list = root.querySelector("[data-ch-list]"); if (!list) return;
+  list.innerHTML = chListHtml(st, m);
+  const h = root.querySelector(".ch-hist"); if (h) h.lastChild.textContent = ` historical wordings (${m.histCount})`;
+  const q = root.querySelector("[data-ch-q]"); if (q) q.setAttribute("aria-activedescendant", `cho-${st.id}-${st.sel}`);
+}
+function chRefresh() { for (const root of $$("[data-chooser]")) { const st = UI.ch.get(root.dataset.chooser); if (st) chRenderList(root, st); } }
+function chSelect(root, st, i, { preview = true } = {}) {
+  const n = (st._flat || []).length; if (!n) return;
+  i = Math.max(0, Math.min(n - 1, i));
+  st.sel = i;
+  for (const r of $$("[data-ch-i]", root)) { const on = Number(r.dataset.chI) === i; r.classList.toggle("sel", on); r.setAttribute("aria-selected", String(on)); }
+  const row = root.querySelector(`[data-ch-i="${i}"]`);
+  root.querySelector("[data-ch-q]")?.setAttribute("aria-activedescendant", row?.id || "");
+  row?.scrollIntoView({ block: "nearest" });
+  if (preview && st.host === "pop") { const o = st._flat[i]; if (o?.target) ghost("bullet|" + o.target.bid, o.text); }
+}
+function chOps(doc, st, o, mode) {
+  const f = o.target ? findBullet(doc.working.content, o.target.bid) : null;
+  let op;
+  if (f && mode === "replace") op = { op: "setBullet", bullet: f.b.id, text: o.text, expect: f.b.text, variant: o.variant || null, achievement: o.achievement || null };
+  else if (f) op = { op: "insertBullet", parent: (f.r || f.e).id, after: f.b.id, text: o.text, variant: o.variant || null, achievement: o.achievement || null };
+  else if (o.target) throw new Error("That bullet is no longer on the page");
+  else op = suggestionOps(doc, o.variant)[0];
+  const undo = op.op === "setBullet"
+    ? () => [{ op: "setBullet", bullet: f.b.id, text: f.b.text, expect: String(o.text).trim(), variant: f.b.variant || null, achievement: f.b.achievement || null }]
+    : (r) => r?.created_ids?.[0] ? [{ op: "deleteBullet", bullet: r.created_ids[0], expect: String(o.text).trim() }] : null;
+  return { ops: [op], undo };
+}
+function chClose(st) {
+  if (st.host === "pop") { unghost(); hidePop(); }
+  else if (st.host === "modal" && $("#modal").open) $("#modal").close();
+}
+async function chApply(st, o, mode, fromKeyboard = false) {
+  const doc = S.docs.get(st.doc);
+  if (!doc || curDoc()?.id !== doc.id) return toast("That résumé is no longer open", true);
+  if (o.variant && S.variants.get(o.variant)?.status === "retired") return toast("That variant has been retired, so it can't be used", true);
+  const { ops, undo } = chOps(doc, st, o, mode);
+  chClose(st);
+  const r = await structural(ops);
+  if (!r?.doc) return; // conflict dialog cancelled
+  toastUndo(ops[0].op === "setBullet" ? "Bullet replaced" : "Bullet added", doc.id, undo(r), fromKeyboard);
+}
+async function chCheckFit(st, o) {
+  const doc = S.docs.get(st.doc); if (!doc) return;
+  const { ops } = chOps(doc, st, o, o.target ? "replace" : "add");
+  st.checks.set(o.key, "loading"); chRefresh();
+  try { const x = await api("POST", "/api/preview-ops", { doc: doc.id, ops }); st.checks.set(o.key, { pages: x.render.page_count, one: x.render.one_page, sha: doc.working.content_sha256 }); }
+  catch (e) { st.checks.delete(o.key); toast(e.message, true); }
+  chRefresh();
+}
+async function chPreview(st, o, mode) {
+  const doc = S.docs.get(st.doc); if (!doc) return;
+  const { ops } = chOps(doc, st, o, mode);
+  chClose(st);
+  toast("Rendering the page with this change…");
+  const x = await api("POST", "/api/preview-ops", { doc: doc.id, ops });
+  UI.preview = { ...x.render, ref: "proposal", label: "Suggested change (not applied)", working: false, lint: x.lint, apply: ops }; UI.previewFor = doc.id;
+  scheduleRender(["doc"]);
+}
+function toastUndo(msg, docId, ops, focus) {
+  if (!ops) return toast(msg);
+  const t = $("#toast"); t.className = "toast"; t.hidden = false;
+  t.innerHTML = `${esc(msg)} <button type="button" class="small" data-undo>Undo</button>`;
+  UI.undo = { docId, ops };
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 12000);
+  if (focus) t.querySelector("[data-undo]").focus({ preventScroll: true });
+}
+function setupChooser() {
+  const stOf = (el) => { const root = el?.closest?.("[data-chooser]"); return root ? [root, UI.ch.get(root.dataset.chooser)] : [null, null]; };
+  const modeOf = (st, o) => (o.target ? "replace" : "add");
+  document.addEventListener("toggle", (e) => { if (e.target.matches?.("[data-pop-why]")) UI.popWhyOpen = e.target.open; }, true);
+  document.addEventListener("input", (e) => {
+    if (!e.target.matches?.("[data-ch-q]")) return; const [root, st] = stOf(e.target); if (!st) return;
+    st.q = e.target.value; st.sel = 0; st.open = null; unghost(); chRenderList(root, st);
+  });
+  document.addEventListener("change", (e) => {
+    if (!e.target.matches?.("[data-ch-hist]")) return; const [root, st] = stOf(e.target); if (!st) return;
+    st.hist = UI.chHist = e.target.checked; st.sel = 0; chRenderList(root, st);
+  });
+  document.addEventListener("mouseover", (e) => {
+    const row = e.target.closest?.("[data-ch-i]"); if (!row) return; const [root, st] = stOf(row); if (!st) return;
+    const i = Number(row.dataset.chI); if (i !== st.sel) chSelect(root, st, i, { preview: false });
+  });
+  document.addEventListener("click", guard(async (e) => {
+    const [root, st] = stOf(e.target); if (!st) return;
+    const b = e.target.closest("[data-ch-act]");
+    if (b) {
+      e.preventDefault();
+      const act = b.dataset.chAct;
+      if (act === "all") { st.all = true; return chRenderList(root, st); }
+      if (act === "hist") { st.hist = UI.chHist = true; const c = root.querySelector("[data-ch-hist]"); if (c) c.checked = true; return chRenderList(root, st); }
+      const o = st._flat?.[Number(b.dataset.i)]; if (!o) return;
+      if (act === "use") return chApply(st, o, modeOf(st, o));
+      if (act === "add") return chApply(st, o, "add");
+      if (act === "fit") return chCheckFit(st, o);
+      if (act === "preview") return chPreview(st, o, modeOf(st, o));
+      return;
+    }
+    const row = e.target.closest("[data-ch-i]");
+    if (row && !e.target.closest("button, a, input, .ch-more")) {
+      const i = Number(row.dataset.chI), o = st._flat[i]; if (!o) return;
+      st.sel = i; st.open = st.open === o.key ? null : o.key; chRenderList(root, st);
+    }
+  }));
+  document.addEventListener("keydown", guard(async (e) => {
+    // a hover card that isn't pinned: ↑/↓ pin it and move into its chooser
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && POP.el && !POP.el.hidden && POP.key?.startsWith("bullet:") && !POP.el.contains(document.activeElement)
+      && !document.activeElement?.isContentEditable && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") && !$("dialog[open]")) {
+      const root = POP.el.querySelector("[data-chooser]"); const st = root && UI.ch.get(root.dataset.chooser); if (!st) return;
+      e.preventDefault(); POP.pinned = true; POP.el.classList.add("pinned");
+      root.querySelector("[data-ch-q]")?.focus({ preventScroll: true }); return chSelect(root, st, st.sel);
+    }
+    const [root, st] = stOf(e.target); if (!st) return;
+    const n = (st._flat || []).length;
+    const inInput = e.target.matches("input[type=search]");
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); return chSelect(root, st, st.sel + (e.key === "ArrowDown" ? 1 : -1)); }
+    if (e.key === "Home" && !inInput || e.key === "End" && !inInput) { e.preventDefault(); return chSelect(root, st, e.key === "Home" ? 0 : n - 1); }
+    if (e.key === "Enter" && !e.target.closest("button, a, label")) {
+      e.preventDefault(); const o = st._flat?.[st.sel]; if (!o) return;
+      return chApply(st, o, e.shiftKey && st.bid ? "add" : modeOf(st, o), true);
+    }
+    if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && (!inInput || (e.key === "ArrowRight" ? e.target.selectionStart === e.target.value.length : e.target.selectionStart === 0 && e.target.selectionEnd === 0))) {
+      const o = st._flat?.[st.sel]; if (!o) return;
+      const want = e.key === "ArrowRight" ? o.key : null; if (st.open === want) return;
+      e.preventDefault(); st.open = want; chRenderList(root, st); root.querySelector(`[data-ch-i="${st.sel}"]`)?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Escape" && st.host.startsWith("sugg") && st.q) { e.preventDefault(); st.q = ""; e.target.value = ""; chRenderList(root, st); }
+  }));
+  $("#toast").addEventListener("click", guard(async (e) => {
+    if (!e.target.closest("[data-undo]") || !UI.undo) return;
+    const { docId, ops } = UI.undo; UI.undo = null; $("#toast").hidden = true;
+    try { const r = await api("POST", `/api/docs/${docId}/patch`, { ops }); S.docs.set(r.doc.id, r.doc); scheduleRender(["doc"]); toast("Undone"); }
+    catch (err) { if (err.code === "conflict") toast("That bullet changed since, so it wasn't undone. Restore it from History.", true); else throw err; }
+  }));
 }
 
 // ======================= COVER LETTERS =======================
@@ -1702,7 +2056,7 @@ function popLetterHtml(L, pidv) {
   return `<div class="dv-pop-head"><b>${esc(label)}</b><span class="spacer"></span><button type="button" class="small" data-lpa="close">✕</button></div>
     ${p.needs_input ? '<p class="lint">This one is yours: say in your own words why you want this job. The generator never invents motivation.</p>' : ""}
     ${p.edited ? '<p class="meta">Edited since it was generated.</p>' : ""}
-    ${(p.themes || []).length ? `<p>Answers: ${(p.themes || []).map(t => `<span class="pill theme covered">${esc((gen.themes || []).find(x => x.id === t) ? t : t)}</span>`).join(" ")}</p>` : ""}
+    ${(p.themes || []).length ? `<p>Answers: ${(p.themes || []).map(t => `<span class="pill theme covered">${esc([...UI.fit.values()].find(v => v && v !== "loading" && v.job === L.job)?.themes.find(x => x.id === t)?.short || t)}</span>`).join(" ")}</p>` : ""}
     ${srcs.length ? `<h4>Built from</h4>${srcs.map(s => s.bullet ? `<div class="dv-alt"><div>${esc(s.text)}</div><div class="meta">${esc(s.org)} · résumé bullet <code>${esc(s.bullet)}</code>${s.variant ? ` · variant <code>${esc(s.variant)}</code>` : ""}</div></div>`
       : s.summary ? `<div class="dv-alt"><div>${esc(s.text)}</div><div class="meta">résumé summary</div></div>` : s.ad ? `<div class="dv-alt"><div>“${esc(s.text)}”</div><div class="meta">from the ad</div></div>` : "").join("")}` : '<p class="meta">No recorded source (written by hand or by an agent).</p>'}
     <div class="dv-ask"><textarea rows="2" data-lpa-ask placeholder="Ask the AI to rework this paragraph"></textarea>
@@ -1833,6 +2187,14 @@ function focusLetterField(spec) {
 }
 
 // ======================= tabs & boot =======================
+/** The editable page is laid out at true A4 width (595pt) and zoomed to fit its pane, so wrapping matches the PDF. */
+function fitPapers() {
+  for (const paper of $$("#applications .dv-paper")) {
+    const avail = paper.parentElement.clientWidth - 6; const full = 793.33; // 595pt in CSS px
+    const z = Math.max(0.55, Math.min(1.15, avail / full));
+    if (Math.abs((Number(paper.style.zoom) || 1) - z) > 0.005) paper.style.zoom = z.toFixed(3);
+  }
+}
 function topHeight() { const h = $("header.top")?.offsetHeight || 50; document.documentElement.style.setProperty("--top-h", h + "px"); }
 function switchTab(tab) {
   UI.tab = tab; lsSet("wb.tab", tab); document.body.dataset.tab = tab; topHeight();
@@ -1845,8 +2207,8 @@ async function boot() {
   $("#actor").value = lsGet("wb.actor", "editor");
   $("#actor").addEventListener("change", () => lsSet("wb.actor", actor()));
   $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) switchTab(b.dataset.tab); });
-  setupJobs(); setupResumes(); setupResumes($("#view-applications")); setupLibrary(); setupQueue(); setupApplications(); setupDocView(); setupLetters();
-  window.addEventListener("resize", topHeight);
+  setupJobs(); setupResumes(); setupResumes($("#view-applications")); setupLibrary(); setupQueue(); setupApplications(); setupDocView(); setupLetters(); setupChooser();
+  window.addEventListener("resize", () => { topHeight(); fitPapers(); });
   window.addEventListener("beforeunload", (e) => { if ([...UI.pending.keys()].some(k => /\|/.test(k))) { e.preventDefault(); e.returnValue = ""; } });
   loadBootstrap(await api("GET", "/api/bootstrap"));
   connect();

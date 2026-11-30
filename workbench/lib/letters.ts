@@ -14,12 +14,12 @@ import { resolveRef, resolveJobResume, WORDCRAFT, wordcraftVersion } from "./res
 import { adThemes, weightMap, bulletThemes, themeLabel, THEMES } from "./fit.ts";
 
 const run = promisify(execFile);
-export const LETTER_ENGINE = "workbench/lib/letters.ts v1 (evidence-only draft)";
+export const LETTER_ENGINE = "workbench/lib/letters.ts v2 (short letter, cover-letter skill)";
 const file = (id: string) => p("letters", safeId(id) + ".json");
 const safeId = (id: string) => { if (!/^cl-[a-z0-9-]{1,90}$/.test(String(id || ""))) throw new WorkbenchError("bad_request", "Invalid letter id: " + id); return id; };
 export const letterIdFor = (job: any) => `cl-${slug(job.normalized.employer, 24)}-${slug(job.normalized.title, 30)}-${sha256(job.id).slice(0, 6)}`.replace(/-+/g, "-");
 const pid = () => "p" + randomId(3);
-const company = (s: string) => String(s).replace(/\s+(pty\.?\s*ltd\.?|limited|ltd\.?|inc\.?|llc|plc|group holdings)$/i, "").trim();
+const company = (s: string) => String(s).replace(/\s+(pty\.?\s*(ltd\.?|limited)|limited|ltd\.?|inc\.?|llc|plc|group holdings)$/i, "").trim();
 const titleCase = (s: string) => String(s).toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
 
 // ---------- drafting ----------
@@ -59,78 +59,76 @@ function attractions(description: string) {
   return out;
 }
 
+/** The role as a person would say it: drop ad-title noise such as "Fully Remote", pay, location or "Must be … based". */
+export function cleanTitle(t: string) {
+  const parts = String(t || "").split(/\s+[-–|]\s+/);
+  const keep = parts.filter((x, i) => i === 0 || !/remote|hybrid|\$|per (day|hour|annum)|up ?to|australia|nz|based|must be|contract|permanent|full[- ]time|part[- ]time|immediate|urgent/i.test(x));
+  return keep.join(" - ").replace(/\s*\((remote|hybrid|contract)\)\s*$/i, "").trim();
+}
+/** Configurable base city for the location line. */
+export const HOME_CITY = process.env.WORKBENCH_HOME_CITY || "";
+const CITIES = ["Sydney", "Melbourne", "Brisbane", "Perth", "Adelaide", "Canberra", "Hobart", "Darwin", "Gold Coast", "Auckland", "Wellington"];
+const SUBURBS: Record<string, string> = { "surry hills": "Sydney", "north sydney": "Sydney", "parramatta": "Sydney", "southbank": "Melbourne", "docklands": "Melbourne", "fortitude valley": "Brisbane" };
+function locationLine(job: any) {
+  const loc = `${job.normalized?.location || ""} ${job.normalized?.work || ""}`;
+  const remote = /\bremote\b/i.test(loc) && !/\bhybrid\b/i.test(job.normalized?.location || "") || /fully remote/i.test(job.normalized?.title || "");
+  const low = loc.toLowerCase();
+  const city = CITIES.find(c => low.includes(c.toLowerCase())) || Object.entries(SUBURBS).find(([k]) => low.includes(k))?.[1];
+  if (remote || !city) return `I'm based in ${HOME_CITY}, so a remote setup suits me well.`;
+  if (city === HOME_CITY) return `I'm based in ${HOME_CITY}.`;
+  return `I'm based in ${HOME_CITY} and open to relocating to ${city}.`;
+}
+
+/**
+ * Short cover letter per .claude/skills/cover-letter/SKILL.md: about 120–170 words in three paragraphs.
+ * 1) role + range sentence + the ad's top two specific requirements; 2) two résumé bullets in first person
+ * answering different requirements; 3) location line + friendly close. No invented motivation, no placeholders.
+ */
 export async function draftLetter(jobId: string, { ref }: any = {}) {
   const job = await getJob(jobId);
   const resolved = ref ? await resolveRef(ref) : await (async () => { const r = await resolveJobResume(jobId); return resolveRef(r.revision); })();
   const c = resolved.content;
   const themes = adThemes(job);
   const W = weightMap(themes);
-  // every bullet on the résumé, with its org, themes and relevance to the posting
+  const emp = company(job.normalized.employer);
   const items: any[] = [];
   for (const s of c.sections) for (const e of s.entries || []) {
-    const lists = [{ role: null, bullets: e.bullets }, ...(e.roles || []).map((r: any) => ({ role: r.title, bullets: r.bullets }))];
-    for (const l of lists) for (const b of l.bullets) {
+    for (const b of [...e.bullets, ...(e.roles || []).flatMap((r: any) => r.bullets)]) {
       const th = bulletThemes(b.text).filter(t => W[t]);
-      items.push({ org: e.org, kind: s.kind, entry: e, role: l.role, b, themes: th, rel: th.reduce((n, t) => n + W[t], 0) });
+      items.push({ org: e.org, kind: s.kind, b, themes: th, rel: th.reduce((n, t) => n + W[t], 0), words: b.text.split(/\s+/).length });
     }
   }
-  const byOrg = new Map<string, any[]>();
-  for (const it of items) { if (!byOrg.has(it.org)) byOrg.set(it.org, []); byOrg.get(it.org)!.push(it); }
-  const orgScore = (org: string) => (byOrg.get(org) || []).map(x => x.rel).sort((a, b) => b - a).slice(0, 2).reduce((a, b) => a + b, 0);
-  const orgs = [...byOrg.keys()].sort((a, b) => orgScore(b) - orgScore(a));
-  const covered = new Set<string>();
-  const pickFrom = (org: string, n: number) => {
-    const chosen: any[] = [];
-    for (let k = 0; k < n; k++) {
-      const cand = (byOrg.get(org) || []).filter(x => !chosen.includes(x)).map(x => ({ x, gain: x.themes.filter((t: string) => !covered.has(t)).reduce((s: number, t: string) => s + W[t], 0) + 0.15 * x.rel })).sort((a, b) => b.gain - a.gain)[0];
-      if (!cand || cand.gain < 0.15) break;
-      chosen.push(cand.x); cand.x.themes.forEach((t: string) => covered.add(t));
-    }
-    return chosen;
+  const order = [...new Set(items.map(x => x.org))];
+  // evidence 1: the most relevant bullet (shorter wins within 0.2), evidence 2: best bullet from another org covering a different requirement
+  const pick1 = [...items].sort((x, y) => (y.rel - x.rel) || (x.words - y.words))[0];
+  const shorter1 = items.filter(x => x.org === pick1?.org && x.rel >= pick1.rel - 0.2).sort((x, y) => x.words - y.words)[0] || pick1;
+  const covered = new Set(shorter1?.themes || []);
+  const pick2 = items.filter(x => x.org !== shorter1?.org).map(x => ({ ...x, gain: x.themes.filter((t: string) => !covered.has(t)).reduce((n: number, t: string) => n + W[t], 0) + 0.2 * x.rel }))
+    .sort((x, y) => (y.gain - x.gain) || (x.words - y.words))[0];
+  const top = themes.filter(t => !THEMES.find(x => x.id === t.id)?.generic).slice(0, 2);
+  const focus = (top.length >= 2 ? top : themes.slice(0, 2)).map(t => t.short || t.phrase);
+  const at = (x: any, first: boolean) => {
+    if (x.kind === "projects") return `On ${x.org}`;
+    if (first) return `At ${x.org}`;
+    return order.indexOf(x.org) > order.indexOf(shorter1.org) ? `Before that, at ${x.org}` : `At ${x.org}`;
   };
+  const ev = [shorter1, pick2].filter(Boolean).map((x, i) => `${at(x, i === 0)}, I ${asClause(x.b.text)}.`).join(" ");
   const src = (x: any) => ({ bullet: x.b.id, variant: x.b.variant || null, achievement: x.b.achievement || null, org: x.org, text: x.b.text, themes: x.themes });
-  const top = themes.filter(t => !THEMES.find(x => x.id === t.id)?.generic).slice(0, 3);
-  const focus = (top.length ? top : themes.slice(0, 3)).map(t => t.short || t.phrase);
-  const emp = company(job.normalized.employer);
-  const P: any[] = [];
-  P.push({ id: pid(), kind: "salutation", text: `Dear ${emp} hiring team,` });
-  P.push({ id: pid(), kind: "opening", themes: top.map(t => t.id), sources: [{ summary: true, text: c.summary }],
-    text: `I'm applying for the ${job.normalized.title} role at ${emp}. ${introSentence(c.summary)} The role's focus on ${joinList(focus)} is close to the work I have been doing most recently.` });
-  // main evidence: the most relevant employer, two bullets that cover different requirements
-  const o1 = orgs[0];
-  const first = o1 ? pickFrom(o1, 2) : [];
-  if (first.length) {
-    const ent = first[0].entry; const ctx = entryContext(ent.description);
-    const lead = first[0].kind === "projects" ? `On ${o1}, I ${asClause(first[0].b.text)}.` : `At ${o1}, ${ctx ? ctx + ", " : ""}I ${asClause(first[0].b.text)}.`;
-    P.push({ id: pid(), kind: "evidence", themes: [...new Set(first.flatMap(x => x.themes))], sources: first.map(src),
-      text: lead + (first[1] ? ` I also ${asClause(first[1].b.text)}.` : "") });
-  }
-  // second evidence paragraph: other employers, chosen for requirements not yet covered (often leadership/delivery)
-  const second: any[] = [];
-  for (const o of orgs.slice(1)) { if (second.length >= 2) break; const got = pickFrom(o, 1); second.push(...got); }
-  if (second.length) {
-    second.sort((a: any, b: any) => [...byOrg.keys()].indexOf(a.org) - [...byOrg.keys()].indexOf(b.org));
-    const s1 = second[0], s2 = second[1];
-    // résumé order is reverse-chronological, so position tells whether this came before or after the main employer
-    const pos = (org: string) => [...byOrg.keys()].indexOf(org);
-    const at = (x: any, first: boolean) => (x.kind === "projects" ? (first ? "On" : "And on") + ` ${x.org}`
-      : (first ? (pos(x.org) > pos(o1) ? "Before that, at" : "More recently, at") : (pos(x.org) > pos(o1) ? "Earlier, at" : "At")) + ` ${x.org}`);
-    P.push({ id: pid(), kind: "evidence", themes: [...new Set(second.flatMap(x => x.themes))], sources: second.map(src),
-      text: `${at(s1, true)}, I ${asClause(s1.b.text)}.` + (s2 ? ` ${at(s2, false)}, I ${asClause(s2.b.text)}.` : "") });
-  }
-  const why = attractions(job.description);
-  P.push({ id: pid(), kind: "why", needs_input: true, sources: why.map(t => ({ ad: true, text: t })),
-    text: `[Why ${emp}: write one or two sentences in your own words.${why.length ? ` From the ad: "${why[0]}"` : ""}]` });
-  const gaps = themes.filter(t => t.weight >= 0.4 && !covered.has(t.id) && !/^(python|java|typescript)$/.test(t.id));
-  P.push({ id: pid(), kind: "closing", themes: top.map(t => t.id),
-    text: `I would welcome the chance to talk about how I could contribute to ${emp}'s work on ${focus[0] || "this role"}. Thank you for considering my application.` });
-  P.push({ id: pid(), kind: "signoff", text: `Kind regards,\n${titleCase(c.name || "Candidate Name")}` });
+  const P: any[] = [
+    { id: pid(), kind: "salutation", text: `Dear ${emp} hiring team,` },
+    { id: pid(), kind: "opening", themes: top.map(t => t.id), sources: [{ summary: true, text: c.summary }],
+      text: `I'm applying for the ${cleanTitle(job.normalized.title)} role. ${introSentence(c.summary).replace(/\.$/, "")}, and the role's focus on ${focus.length === 2 && focus.some(f => / and /.test(f)) ? focus[0] + ", plus " + focus[1] : joinList(focus)} lines up closely with my recent work.` },
+    { id: pid(), kind: "evidence", themes: [...new Set([shorter1, pick2].filter(Boolean).flatMap((x: any) => x.themes))], sources: [shorter1, pick2].filter(Boolean).map(src), text: ev },
+    { id: pid(), kind: "closing", text: `${locationLine(job)} I'd welcome a chat about how I could help ${emp}.` },
+    { id: pid(), kind: "signoff", text: `Kind regards,\n${titleCase(c.name || "Candidate Name")}` },
+  ];
+  const words = P.slice(1, 4).map(p => p.text).join(" ").split(/\s+/).length;
   return {
     header: { name: titleCase(c.name || "Candidate Name"), contact: c.contact, recipient: `Hiring Team\n${emp}` },
     paragraphs: P,
-    generation: { engine: LETTER_ENGINE, built_at: nowIso(), job: { id: job.id, description_sha256: job.description_sha256 }, resume_ref: resolved.revision || resolved.ref,
-      themes: themes.map(t => ({ id: t.id, weight: t.weight })), covered: [...covered], uncovered: gaps.map(t => t.id), live_model_call: false,
-      note: "Drafted from the résumé's evidence and the ad's requirement themes. The 'why' paragraph is yours to write. No model call." },
+    generation: { engine: LETTER_ENGINE, skill: "cover-letter", built_at: nowIso(), job: { id: job.id, description_sha256: job.description_sha256 }, resume_ref: resolved.revision || resolved.ref,
+      themes: themes.map(t => ({ id: t.id, weight: t.weight })), body_words: words, live_model_call: false,
+      note: "Short letter per the cover-letter skill: role + range + top requirements, two résumé bullets, location and close. No model call, no invented motivation." },
   };
 }
 

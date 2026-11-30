@@ -229,6 +229,7 @@ export function applyOps(content: Resume, ops: any[]) {
         if (!["name", "headline", "summary"].includes(op.field)) throw new WorkbenchError("bad_request", "set.field must be name, headline or summary");
         check(op, (c as any)[op.field]); (c as any)[op.field] = String(op.value); break;
       }
+      case "deleteContact": { check(op, c.contact?.[op.index]?.text); if (!c.contact[op.index]) throw new WorkbenchError("bad_request", "No contact item " + op.index); c.contact.splice(op.index, 1); break; }
       case "setContact": { check(op, c.contact?.[op.index]?.text); if (!c.contact[op.index]) throw new WorkbenchError("bad_request", "No contact item " + op.index); c.contact[op.index].text = String(op.value); break; }
       case "setEntry": {
         const loc = locateEntry(c, op.entry); if (!loc) throw new WorkbenchError("not_found", "No entry " + op.entry);
@@ -281,6 +282,13 @@ export function applyOps(content: Resume, ops: any[]) {
         const [e] = loc.section.entries.splice(loc.i, 1);
         const idx = op.delta !== undefined ? loc.i + Number(op.delta) : Number(op.index);
         loc.section.entries.splice(Math.max(0, Math.min(loc.section.entries.length, idx)), 0, e); break;
+      }
+      case "moveSection": {
+        const i = c.sections.findIndex((x: any) => x.id === op.section || x.kind === op.section);
+        if (i < 0) throw new WorkbenchError("not_found", "No section " + op.section);
+        const [sec] = c.sections.splice(i, 1);
+        const idx = op.delta !== undefined ? i + Number(op.delta) : Number(op.index);
+        c.sections.splice(Math.max(0, Math.min(c.sections.length, idx)), 0, sec); break;
       }
       case "replaceContent": { if (!op.content?.sections) throw new WorkbenchError("bad_request", "replaceContent needs a résumé object"); Object.assign(c, structuredClone(op.content)); break; }
       default: throw new WorkbenchError("bad_request", "Unknown op " + op.op);

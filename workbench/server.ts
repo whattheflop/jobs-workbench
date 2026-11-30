@@ -11,6 +11,7 @@ import * as res from "./lib/resumes.ts";
 import * as imp from "./lib/importers.ts";
 import * as tailor from "./lib/tailor.ts";
 import * as letters from "./lib/letters.ts";
+import * as fit from "./lib/fit.ts";
 import { dataRoot, p, rel, WorkbenchError, REPO_ROOT, randomId, sha256 } from "./lib/store.ts";
 
 const HOST = "127.0.0.1";
@@ -205,6 +206,11 @@ const routes: Route[] = [
   ["GET", /^\/api\/stale-drafts$/, async () => res.staleDrafts()],
   ["POST", /^\/api\/tailor$/, async (_m, b, _q, actor) => tailor.buildForJob(b.job, { actor, rebuild: Boolean(b.rebuild), assign: b.assign || "if-unassigned" })],
   ["GET", /^\/api\/fit$/, async (_m, _b, q) => tailor.fitReport(q.get("job"), q.get("ref") || undefined)],
+  // read-only: requirement themes + relevance for arbitrary wordings (historical wordings, entry stack lines) for the bullet chooser
+  ["POST", /^\/api\/fit\/texts$/, async (_m, b) => {
+    const W = fit.weightMap(fit.adThemes(await core.getJob(b.job)));
+    return { texts: (Array.isArray(b.texts) ? b.texts : []).slice(0, 300).map((t: any) => String(t ?? "")).map(t => ({ themes: fit.bulletThemes(t).filter(id => W[id]), relevance: +fit.relevance(t, W).toFixed(3) })) };
+  }],
   ["POST", /^\/api\/letters$/, async (_m, b, _q, actor) => letters.generateLetter(b.job, { actor, ref: b.ref, message: b.message })],
   ["GET", /^\/api\/letters\/(cl-[a-z0-9-]+)$/, async (m) => letters.getLetter(m[1])],
   ["POST", /^\/api\/letters\/(cl-[a-z0-9-]+)\/patch$/, async (m, b, _q, actor) => letters.patchLetter(m[1], b.ops || [], { actor, expectRev: b.expectRev })],

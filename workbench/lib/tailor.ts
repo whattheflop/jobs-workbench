@@ -7,7 +7,7 @@
 import path from "node:path";
 import { p, readJson, updateJson, WorkbenchError, nowIso, actorOf } from "./store.ts";
 import { getJob, getJobState, listLibrary } from "./core.ts";
-import { adThemes, weightMap, bulletThemes, coverage, reorderSkills, relevance } from "./fit.ts";
+import { adThemes, weightMap, bulletThemes, coverage, reorderSkills, relevance, stackThemes } from "./fit.ts";
 import {
   MASTER, getDoc, listDocs, branchDoc, patchDoc, renderContent, lintContent, resolveRef, contentHash, type Resume,
 } from "./resumes.ts";
@@ -37,7 +37,8 @@ export function jobLanes(job: any): string[] {
 function slotsOf(content: Resume) {
   const slots: any[] = [];
   for (const s of content.sections) for (const e of s.entries || []) {
-    const lists = [{ parent: e.id, label: e.org, bullets: e.bullets }, ...(e.roles || []).map((r: any) => ({ parent: r.id, label: `${e.org} · ${r.title}`, bullets: r.bullets }))];
+    const stack = stackThemes(e.description);
+    const lists = [{ parent: e.id, label: e.org, bullets: e.bullets, stack }, ...(e.roles || []).map((r: any) => ({ parent: r.id, label: `${e.org} · ${r.title}`, bullets: r.bullets, stack }))];
     for (const l of lists) {
       if (!l.bullets.length) continue;
       const exp = l.bullets.map((b: any) => (b.achievement || "").split("/")[0]).find(Boolean);
@@ -84,7 +85,7 @@ export function chooseBullets(master: Resume, library: any, job: any, { exclude 
     for (const a of exp.achievements) {
       const vs = variants.filter((v: any) => v.experience === exp.id && v.achievement === a.id && !exclude.has(v.id));
       if (!vs.length) continue;
-      cands.push({ slot: si, achievement: `${exp.id}/${a.id}`, short: a.id, vs: vs.map((v: any) => ({ v, themes: bulletThemes(v.text), ...scoreVariant(v, lanes, jt) })) });
+      cands.push({ slot: si, achievement: `${exp.id}/${a.id}`, short: a.id, vs: vs.map((v: any) => ({ v, themes: [...new Set([...bulletThemes(v.text), ...(slot.stack || [])])], ...scoreVariant(v, lanes, jt) })) });
     }
   });
   const W = { ...W0 } as Record<string, number>;
@@ -93,7 +94,8 @@ export function chooseBullets(master: Resume, library: any, job: any, { exclude 
     const opts = c.vs.map((x: any) => {
       const rel = x.themes.reduce((s: number, t: string) => s + (W[t] || 0), 0);
       const rankScore = x.rank ? (x.v.ranking.of + 1 - x.rank) / x.v.ranking.of : 0.2;
-      return { ...x, rel: +rel.toFixed(3), value: 3 * rel + 0.8 * rankScore + 0.25 * Math.min(1.5, x.hits.length / 3) };
+      const rel0 = x.themes.reduce((s: number, t: string) => s + (W0[t] || 0), 0);
+      return { ...x, rel: +rel.toFixed(3), rel0: +rel0.toFixed(3), value: 3 * rel + 0.8 * rankScore * Math.min(1, 0.15 + rel0 / 0.5) + 0.25 * Math.min(1.5, x.hits.length / 3) + (x.v.status === "curated" ? 0.1 : 0) }; // reviewed rank only helps a wording that answers the ad (30 Nov review batch: CI-cost and provisioning bullets won slots on rank alone)
     }).sort((p: any, q: any) => q.value - p.value);
     const best = shorter.has(c.short) ? opts.filter((o: any) => o.value >= opts[0].value - 0.6).sort((p: any, q: any) => p.words - q.words)[0] : opts[0];
     return { ...best, alternatives: opts.length - 1 };
@@ -123,7 +125,11 @@ export function chooseBullets(master: Resume, library: any, job: any, { exclude 
     const c = best(c => taken.get(c.slot)!.length < (slots[c.slot].max ?? slots[c.slot].count)); if (!c) break; take(c);
   }
   const out = slots.map((slot: any, i: number) => {
-    const chosen = taken.get(i)!.sort((p: any, q: any) => q.rel - p.rel || q.value - p.value);
+    const exp = library.experiences.find((e: any) => e.id === slot.experience);
+    const achOrder = (c: any) => exp ? exp.achievements.findIndex((a: any) => `${exp.id}/${a.id}` === c.achievement) : 0;
+    const chosen = /example-project/.test(slot.experience)
+      ? taken.get(i)!.sort((p: any, q: any) => achOrder(p) - achOrder(q))
+      : taken.get(i)!.sort((p: any, q: any) => q.rel0 - p.rel0 || q.value - p.value);
     const skipped = [...pool].filter(c => c.slot === i).map(c => { const v = value(c); return { achievement: c.achievement, best: v.v.id, score: +v.value.toFixed(2), themes: v.themes }; }).sort((p, q) => q.score - p.score);
     return { ...slot, count: chosen.length, chosen: chosen.map((c: any) => ({ ...c, score: c.value })), skipped };
   });
@@ -131,33 +137,67 @@ export function chooseBullets(master: Resume, library: any, job: any, { exclude 
 }
 
 /** Headline + summary from an existing reviewed version (master or a saved résumé) that best fits the posting. */
-async function chooseIntro(master: Resume, job: any, lanes: string[]) {
-  const docs = (await listDocs()).filter(d => d.kind === "master" || d.kind === "library");
-  const jt = toks([job.normalized?.title, job.description].join(" "));
-  const titleT = toks(job.normalized?.title || "");
-  let best: any = null;
-  for (const d of docs) {
-    const c = (await resolveRef(`${d.id}@head`)).content;
-    const text = `${c.headline} ${c.summary}`;
-    const introLanes = jobLanes({ normalized: { title: c.headline }, description: c.summary });
-    const laneFit = introLanes.filter(l => lanes.includes(l)).length / Math.max(1, lanes.length);
-    const ht = toks(c.headline); const titleHits = [...ht].filter(w => titleT.has(w)).length;
-    const st = toks(text); const hits = [...st].filter(w => jt.has(w)).length / Math.sqrt(st.size || 1);
-    const W = weightMap(adThemes(job));
-    const themeFit = bulletThemes(text).reduce((s, t) => s + (W[t] || 0), 0);
-    // a senior or lead posting needs a senior headline; a mid-level framing undersells it
-    const seniorJob = /\b(senior|sr\.?|lead|staff|principal|head|manager)\b/i.test(job.normalized?.title || "");
-    const seniorIntro = /\b(senior|lead|staff|principal)\b/i.test(c.headline) && /\bsenior\b/i.test(c.summary);
-    const score = 2 * themeFit + 1 * laneFit + 0.6 * titleHits + 0.5 * hits + (d.kind === "master" ? 0.3 : 0) - (seniorJob && !seniorIntro ? 100 : 0); // slight preference for the master's wording; senior roles never get a mid-level intro
-    if (!best || score > best.score) best = { doc: d.id, revision: d.head_revision, headline: c.headline, summary: c.summary, score: +score.toFixed(2), lanes: introLanes };
-  }
-  return best;
+/**
+ * Compose the intro from the resume-intro skill (.claude/skills/resume-intro/SKILL.md), never by picking
+ * saved intros on keyword overlap: headline "<title held> | <focus> & <focus>", then three sentences:
+ * range (fixed), capabilities (matched to the ad's kind of work), ownership (matched to the role's level).
+ * No numbers, tools or client details; every capability and ownership claim is backed by library evidence.
+ */
+export const RANGE_SENTENCE = process.env.WORKBENCH_RANGE_SENTENCE || "Software engineer working across products and platforms.";
+const CAPABILITY: Record<string, string> = {
+  ai: "Builds production agent workflows, LLM evaluations and secure integrations for business automation.",
+  backend: "Builds distributed backend systems, event-driven recovery and secure API integrations.",
+  platform: "Builds cloud infrastructure, CI/CD pipelines and developer tooling that other teams adopt.",
+  python: "Builds Python and Django services, APIs and the internal tools business users rely on.",
+  mixed: "Builds distributed backend systems, secure integrations, and applied AI tools including harnesses, evaluations and benchmarks.",
+};
+const OWNERSHIP: Record<string, string> = {
+  senior: "Owns architecture, engineering standards and delivery across teams.",
+  lead: "Leads architecture and engineering standards across teams and mentors engineers.",
+  founding: "Owns architecture and delivery end to end, from customer requirements to production.",
+};
+export function composeIntro(job: any) {
+  const title = String(job.normalized?.title || "");
+  const W = weightMap(adThemes(job));
+  const w = (id: string) => W[id] || 0;
+  const t = title.toLowerCase();
+  const aiTitle = /\b(ai|ml|genai|gen ai|llm|machine learning|agent\w*|applied ai)\b/.test(t);
+  const scores = {
+    ai: w("llm") + w("agents") + w("evals") + 0.5 * w("rag"),
+    backend: w("integrations") + w("streaming") + w("java") + w("reliability") + 0.5 * w("observability"),
+    platform: w("platform") + w("devtools") + 0.5 * w("observability"),
+    python: w("python") + 0.5 * w("typescript") + 0.5 * w("product"),
+  };
+  let kind: string;
+  if (!aiTitle && /\b(platform|devops|sre|infrastructure|productivity|developer experience|tooling)\b/.test(t)) kind = "platform";
+  else if (aiTitle) kind = /\b(back[- ]?end|api|java|full[- ]?stack)\b/.test(t) || scores.backend > scores.ai ? "mixed" : "ai";
+  else if (/\b(full[- ]?stack)\b/.test(t)) kind = scores.ai >= 1 ? "mixed" : "python";
+  else if (/\b(back[- ]?end|java|api|distributed)\b/.test(t)) kind = scores.ai > scores.backend ? "mixed" : "backend";
+  else kind = scores.ai >= 1 && scores.backend >= 0.6 ? "mixed" : (Object.entries(scores).sort((x, y) => y[1] - x[1])[0][0]);
+  const level = /\b(lead|staff|principal|head|architect)\b/.test(t) ? "lead" : /\b(founding|founder)\b/.test(t) || /\bfounding engineer\b/i.test(String(job.description || "")) ? "founding" : "senior";
+  // headline: a title the owner held + two focus phrases naming the kind of work
+  const roleTitle = kind === "ai" ? "Senior AI Engineer" : "Senior Software Engineer";
+  const genai = /\b(genai|gen ai|generative)\b/.test(t);
+  const focus: Record<string, string[]> = {
+    ai: [genai ? "GenAI" : "Applied AI", /infrastructure|platform/.test(t) ? "Agent Infrastructure" : w("agents") >= 0.3 || /agent/.test(t) ? "Agent Systems" : w("evals") >= 0.3 ? "LLM Evaluation" : "Integrations"],
+    backend: [/python/.test(t) || (w("python") >= 0.5 && w("java") < 0.5) ? "Python Backend" : w("java") >= 0.5 || /java/.test(t) ? "Java Backend" : "Backend", w("streaming") >= 0.4 ? "Event Streaming" : w("reliability") >= 0.4 ? "Reliability" : "Distributed Systems"],
+    platform: ["Platform", w("devtools") >= 0.3 || /productivity|developer/.test(t) ? "Developer Tooling" : "Reliability"],
+    python: [w("python") >= 0.3 || /python/.test(t) ? "Python Backend" : "Full Stack", "Integrations"],
+    mixed: [/full[- ]?stack/.test(t) ? "Full Stack" : /java/.test(t) ? "Java Backend" : w("python") >= 0.5 || /python/.test(t) ? "Python Backend" : "Backend", genai ? "GenAI" : "Applied AI"],
+  };
+  const [fa, fb] = focus[kind];
+  const headline = `${roleTitle} | ${fa} & ${fb}`;
+  const summary = `${RANGE_SENTENCE} ${CAPABILITY[kind]} ${OWNERSHIP[level]}`;
+  return { mode: "composed", skill: "resume-intro", kind, level, headline, summary, words: summary.split(/\s+/).length };
 }
 
 function applyChoice(master: Resume, plan: any, intro: any, job?: any): Resume {
   const c: Resume = structuredClone(master);
   c.headline = intro.headline; c.summary = intro.summary;
   if (job) plan.skills = reorderSkills(c, job);
+  // Keep project evidence close to experience.
+  const pi = c.sections.findIndex((x: any) => x.kind === "projects"), si = c.sections.findIndex((x: any) => x.kind === "skills");
+  if (pi > si && si >= 0) { const [proj] = c.sections.splice(pi, 1); c.sections.splice(si, 0, proj); }
   const lists = new Map<string, any>();
   for (const s of c.sections) for (const e of s.entries || []) { lists.set(e.id, e); for (const r of e.roles || []) lists.set(r.id, r); }
   for (const slot of plan.slots) {
@@ -180,11 +220,11 @@ export async function buildForJob(jobId: string, { actor, rebuild = false, assig
   const master = (await resolveRef(`${MASTER}@head`)).content;
   const library = await listLibrary();
   const lanes = jobLanes(job);
-  const intro = await chooseIntro(master, job, lanes);
+  const intro = composeIntro(job);
   const shorter = new Set<string>();
   const exclude = new Set<string>();
   let plan, content, render, attempts = [], budgetCut = 0;
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 14; i++) {
     plan = chooseBullets(master, library, job, { exclude, shorter, budgetCut });
     content = applyChoice(master, plan, intro, job);
     render = await renderContent(content);
@@ -202,7 +242,7 @@ export async function buildForJob(jobId: string, { actor, rebuild = false, assig
     job: { id: job.id, description_sha256: job.description_sha256 }, job_lanes: lanes,
     themes: plan.themes, coverage: (() => { const cv = coverage(content, plan.themes); return { gaps: cv.gaps, themes: cv.themes.map((t: any) => ({ id: t.id, weight: t.weight, status: t.status, covered_by: t.covered_by })) }; })(),
     skills_reordered: plan.skills,
-    intro: { from: intro.revision, score: intro.score },
+    intro: { mode: intro.mode, skill: intro.skill, kind: intro.kind, level: intro.level, words: intro.words },
     choices: plan.slots.map((s: any) => ({ slot: s.label, bullets: s.chosen.map((c: any) => ({ variant: c.v.id, status: c.v.status, rank: c.rank, band: c.band, fit: c.fit_lanes, themes: c.themes, relevance: c.rel, matched_terms: c.hits, score: +c.score.toFixed(2) })), not_used: s.skipped })),
     proposed_variants_used: plan.slots.flatMap((s: any) => s.chosen.filter((c: any) => c.v.status === "proposed").map((c: any) => c.v.id)),
     one_page: render.one_page, page_attempts: attempts, lint: lint.map((i: any) => ({ rule: i.rule, severity: i.severity, key: i.key, message: i.message })),
@@ -220,7 +260,7 @@ export async function buildForJob(jobId: string, { actor, rebuild = false, assig
   const after = await getJobState(jobId);
   return {
     job: jobId, employer: job.normalized.employer, title: job.normalized.title, doc: docId, revision: res.committed?.revision?.id || (await getDoc(docId)).head_revision,
-    content_sha256: contentHash(content), one_page: render.one_page, pages: render.page_count, lanes, intro_from: intro.revision,
+    content_sha256: contentHash(content), one_page: render.one_page, pages: render.page_count, lanes, intro_from: `composed:${intro.kind}/${intro.level}`,
     assigned: after.assigned_doc === docId, assignment_note: after.assigned_doc && after.assigned_doc !== docId ? `job keeps ${after.assigned_doc}` : undefined,
     proposed_used: generation.proposed_variants_used, lint_warnings: lint.filter((i: any) => i.severity === "warn").length, master_revision: masterDoc.head_revision,
   };
