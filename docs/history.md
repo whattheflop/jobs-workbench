@@ -1,6 +1,6 @@
 # Development history
 
-Jobs Workbench began as a standalone browser for comparing postings gathered from several sources. The public Git history preserves the sequence of the implementation checkpoints. The dashboard snapshots use fictional postings. Source defaults referring to a specific workspace are replaced with generic configuration.
+Jobs Workbench began as a standalone browser for comparing postings gathered from several sources. The public Git history preserves the sequence of the implementation checkpoints. The dashboard snapshots use fictional postings. Public commits reconstructed from earlier editions use the original checkpoint dates, while the public packaging and verification commits use their own dates. Source defaults referring to a specific workspace are replaced with generic configuration.
 
 | Milestone | What changed |
 | --- | --- |

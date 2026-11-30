@@ -1,44 +1,50 @@
 # Jobs Workbench
 
-A local-first job tracker and résumé editor. Review a posting beside its working résumé, assemble a draft from an evidence library, and record exactly which revision was used.
+A local job tracker and résumé editor that keeps the posting, supporting evidence, and exact application revision together.
 
-## Try it
+[Run the demo](#run-the-demo) · [Agent skills](docs/skills.md) · [CLI and API](workbench/README.md) · [Development history](docs/history.md)
 
-Install Node.js 22.18 or later, then run from the repository root.
+![Application review showing a fictional job description beside an editable résumé, with evidence coverage and review notes](docs/screenshots/application-review.png)
+
+*Application review using the included fictional workspace.*
+
+## Run the demo
+
+You need **Node.js 22.18 or later**. The demo uses its own local data directory and runs without an account, an API key, or a build step.
 
 ```sh
+git clone https://github.com/whattheflop/jobs-workbench.git
+cd jobs-workbench
 node workbench/server.ts --demo
 ```
 
-Open [127.0.0.1:4317](http://127.0.0.1:4317/). The demo contains fictional postings, a résumé, evidence variants, and an agent request. It uses its own local directory and needs no account or external service.
+Open [http://127.0.0.1:4317](http://127.0.0.1:4317). In **Applications**, select **Demo Relay** to read the posting beside an editable résumé. Edit a bullet and compare revisions in **History**. Open **Bullet library** to see alternate wording and **Agent queue** to see a pending request.
 
-1. Open the **Demo Relay** job and read the posting and review note.
-2. Open **Applications** to edit the draft beside the posting. Compare changes and save a revision.
-3. Visit **Bullet library** to browse evidence and alternate wording, then **Agent queue** to see a pending tailoring request.
+[WordCraft](workbench/README.md#rendering) enables rendered pages and PDF/DOCX export. You can browse, edit, assemble drafts, and review changes before installing it.
 
-[WordCraft](workbench/README.md#rendering) enables rendered page previews and PDF/DOCX exports. Browsing, editing, local draft assembly, and agent requests work without it.
+## What you can do
 
-## Screenshots
+| Workflow | How it works |
+| --- | --- |
+| Review jobs | Filter by role, location, work arrangement and pay evidence. Shortlist postings and compare annualised figures with an adjustable contract discount. |
+| Tailor a résumé | Build an editable draft from evidence-backed wording. Check which requirements each bullet covers and choose alternatives in context. |
+| Review changes | Assign or branch drafts, compare revisions and preview agent proposals. Record the exact revision, job-description hash and exported file hashes when you use a document. |
+| Work alongside agents | The browser and CLI share JSON files. Writes check revisions, live updates replay after reconnect, and agents claim requests from a file-backed queue. |
 
-**Application review** pairs the job description and review notes with an editable r?sum?, evidence coverage, and actions for proposals and exports.
+<details>
+<summary>See the Jobs browser</summary>
 
-![Application review with a fictional posting and sample r?sum?](docs/screenshots/application-review.png)
+![Job browser showing work arrangement filters, pay comparisons and the expanded details of a fictional job](docs/screenshots/jobs-browser.png)
 
-**Job browser** combines searchable postings, work-arrangement filters, pay comparisons, and review state.
+</details>
 
-![Job browser with fictional postings, pay comparisons, and an expanded job](docs/screenshots/jobs-browser.png)
+## Use your own workspace
 
-## How it works
+Run `node workbench/server.ts` to open your local workspace. The [workbench guide](workbench/README.md) covers data locations, imports, renderer setup, CLI commands, and HTTP routes. Use the [example inputs](demo) as a starting point.
 
-- **Shared files.** The CLI and loopback server use the same JSON records. Atomic writes and per-record revision checks handle concurrent changes. The site watches the files and replays missed events after reconnect.
-- **Review before applying.** Working copies, immutable revisions, and agent proposals have distinct files and actions. Export and usage records bind an exact revision to content, artifact, and posting hashes.
-- **Explainable drafting.** Local assembly selects evidence-backed wording by the posting's requirements and records coverage and gaps. Agent tailoring is a separate queue that returns proposals for review.
+The [agent skill catalog](docs/skills.md) covers verified job search, data import, résumé and cover-letter writing, and reviewable proposals. For live research with a browser, follow the [agent-browser setup](docs/agent-browser.md).
 
-## Work with your own data
-
-Start with `node workbench/server.ts` for a local workspace. Import your own job JSON, a structured master résumé, and an optional evidence library. The sample inputs in [demo](demo) show each format. The [workbench guide](workbench/README.md) covers configuration, the CLI, the HTTP API, and rendering.
-
-## Development
+## Verify the project
 
 ```sh
 npm --prefix workbench ci
@@ -46,4 +52,4 @@ npm --prefix workbench run typecheck
 npm --prefix workbench test
 ```
 
-The public integration test uses isolated synthetic data. See the [development history](docs/history.md) for the progression from standalone dashboard to the local workbench.
+The integration test uses synthetic data and runs on [Windows and Linux](https://github.com/whattheflop/jobs-workbench/actions/workflows/verify.yml).
