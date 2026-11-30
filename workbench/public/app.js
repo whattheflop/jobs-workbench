@@ -116,7 +116,7 @@ function renderAll(kinds) {
   if (UI.tab === "resumes" && (all || ["doc", "revision", "note", "variant", "experience", "job", "usage", "export", "action", "proposal", "jobState", "preset"].some(k => kinds.has(k)))) renderResumes();
   if (UI.tab === "library" && (all || ["variant", "experience", "preset", "doc"].some(k => kinds.has(k)))) renderLibrary();
   if (UI.tab === "queue" && (all || kinds.has("action"))) renderQueue();
-  if (UI.tab === "applications" && (all || ["job", "jobState", "doc", "revision", "note", "usage", "export", "proposal"].some(k => kinds.has(k)))) renderApplications();
+  if (UI.tab === "applications" && (all || ["job", "jobState", "doc", "revision", "note", "usage", "export", "proposal", "action", "variant", "experience", "preset"].some(k => kinds.has(k)))) renderApplications();
   if (UI.tab === "activity") renderActivity();
 }
 function renderProblems() {
@@ -440,9 +440,10 @@ async function noteAction(t) {
 }
 async function addNoteFrom(btn) {
   const key = btn.dataset.noteAdd;
-  const ta = $(`[data-note-draft="${CSS.escape(key)}"]`);
+  const box = btn.closest(".notes") || document;
+  const ta = $(`[data-note-draft="${CSS.escape(key)}"]`, box);
   const body = ta.value.trim(); if (!body) return toast("Write the note first", true);
-  const [kind, verdict] = $(`[data-note-kind="${CSS.escape(key)}"]`).value.split(":");
+  const [kind, verdict] = $(`[data-note-kind="${CSS.escape(key)}"]`, box).value.split(":");
   const n = await api("POST", "/api/notes", { target: JSON.parse(btn.dataset.target), kind, verdict, body });
   S.notes.set(n.id, n); UI.pending.delete("note:" + key); ta.value = "";
   scheduleRender(["note"]);
@@ -450,7 +451,7 @@ async function addNoteFrom(btn) {
 
 // ======================= RÉSUMÉS =======================
 function openDoc(id) { UI.doc = id; lsSet("wb.doc", id); UI.preview = null; switchTab("resumes"); }
-const curDoc = () => S.docs.get(UI.doc) || S.docs.get("master");
+const curDoc = () => (UI.tab === "applications" && appDoc()) || S.docs.get(UI.doc) || S.docs.get("master");
 const fieldVal = (content, path) => path.reduce((o, k) => (o == null ? undefined : o[k]), content);
 function findBullet(content, id) { for (const s of content.sections) for (const e of s.entries || []) { for (const b of e.bullets) if (b.id === id) return { b, e }; for (const r of e.roles || []) for (const b of r.bullets) if (b.id === id) return { b, e, r }; } return null; }
 
@@ -492,10 +493,10 @@ function bulletHtml(doc, b, parentId) {
   const v = b.variant ? S.variants.get(b.variant) : null;
   return `<div class="bullet">${fieldHtml(key, "", b.text, { rows: 2 })}
     <div class="tools"><button type="button" title="Move up" data-move="${esc(b.id)}" data-delta="-1">↑</button><button type="button" title="Move down" data-move="${esc(b.id)}" data-delta="1">↓</button>
-    <button type="button" data-swap="${esc(b.id)}" title="Swap with a library variant or historical wording">Library…</button><button type="button" class="danger" data-del="${esc(b.id)}" title="Delete bullet">✕</button></div>
+    <button type="button" data-swap="${esc(b.id)}" title="Swap with a library variant or historical wording">Library…</button>${UI.tab === "applications" ? `<button type="button" data-suggest-bullet="${esc(b.id)}" title="Ask the AI agent to rework this bullet">✨</button>` : ""}<button type="button" class="danger" data-del="${esc(b.id)}" title="Delete bullet">✕</button></div>
     <div class="bullet-meta">${b.achievement ? `evidence: <b>${esc(b.achievement)}</b>${b.achievement_basis ? ` (${esc(b.achievement_basis)})` : ""}` : "no linked evidence"}${v ? ` · variant <code>${esc(v.id)}</code>` : ""}${issues.map(i => `<div class="lint">⚠ ${esc(i.message)}</div>`).join("")}</div></div>`;
 }
-function editorHtml(doc) {
+function editorHtml(doc, { compact = false } = {}) {
   const c = doc.working.content;
   const editable = true;
   const sec = (s) => {
@@ -511,6 +512,9 @@ function editorHtml(doc) {
         ${r.bullets.map(b => bulletHtml(doc, b, r.id)).join("")}<button type="button" data-add-bullet="${esc(r.id)}">+ Bullet</button></div>`).join("")}
       ${UI.sectionNotes === e.id ? `<div class="side-box">${notesHtml({ type: "section", id: doc.id, section: e.id }, { title: "Section notes", sectionLabel: e.org })}</div>` : ""}</div>`).join("");
   };
+  if (compact) return `${fieldHtml("top|name", "Name", c.name, { multiline: false })}${fieldHtml("top|headline", "Headline / intro line", c.headline, { multiline: false })}
+    <div class="row">${c.contact.map((x, i) => `<span style="flex:1;min-width:150px">${fieldHtml(`contact|${i}`, "Contact " + (i + 1), x.text, { multiline: false })}</span>`).join("")}</div>
+    ${fieldHtml("top|summary", "Summary", c.summary, { rows: 3 })}${c.sections.map(sec).join("")}`;
   return `<div class="row-between"><h2>${esc(doc.title)}</h2><span class="meta">${esc(doc.kind)} · <code>${esc(doc.id)}</code> · file rev ${doc.rev}${doc.working.edited_by ? ` · last edit by ${esc(doc.working.edited_by)}` : ""}</span></div>
     ${doc.kind === "master" ? '<p class="banner warn">You are editing the one master résumé. Every job without an assigned résumé resolves to it. Commit creates a new master revision; earlier revisions stay immutable.</p>' : ""}
     ${doc.kind === "library" ? '<p class="meta">Saved résumé imported from the original files (unassigned). Edits stay in this document only; to tailor it for a job, assign it or branch a draft from it.</p>' : ""}
@@ -689,14 +693,7 @@ function renderResumes() {
   if (UI.doc !== doc.id) UI.doc = doc.id;
   const root = $("#view-resumes");
   const st = capture(root);
-  // reconcile pending edits against the file's current values
-  for (const [key, p] of UI.pending) {
-    if (!/^(top|entry|role|row|bullet|contact)\|/.test(key) || p.doc !== doc.id) continue;
-    const theirs = valueFor(doc.working.content, key);
-    if (theirs === undefined) { UI.conflicts.set(key, { theirs: "(deleted)", by: doc.working.edited_by }); continue; }
-    if (theirs === p.value) { UI.pending.delete(key); UI.conflicts.delete(key); continue; }
-    if (theirs !== p.expect && !p.inflight) UI.conflicts.set(key, { theirs, by: doc.working.edited_by });
-  }
+  reconcilePending(doc);
   $("#doc-list").innerHTML = docListHtml();
   $("#editor").innerHTML = editorHtml(doc);
   $("#preview-panel").innerHTML = previewHtml(doc);
@@ -706,10 +703,22 @@ function renderResumes() {
   $("#doc-banner").innerHTML = conflicts.length ? `<div class="banner bad">${conflicts.length} of your unsaved edit${conflicts.length > 1 ? "s" : ""} conflict${conflicts.length > 1 ? "" : "s"} with a change made elsewhere. Your text is kept; choose per field.</div>` : [...UI.pending.values()].some(p => p.doc === doc.id) ? '<div class="banner warn">Saving…</div>' : "";
   restore(root, st);
   for (const id of doc.targets || []) if (!UI.detail.has(id)) api("GET", "/api/jobs/" + encodeURIComponent(id)).then(d => { UI.detail.set(id, d); renderResumes(); }).catch(() => {});
-  if (lintCache.sha !== doc.working.content_sha256 && !lintCache.loading) {
-    lintCache.loading = true;
-    api("GET", "/api/lint/" + encodeURIComponent(doc.id + "@working")).then(issues => { lintCache = { sha: doc.working.content_sha256, issues }; renderResumes(); }).catch(() => { lintCache.loading = false; });
+  ensureLint(doc, renderResumes);
+}
+/** Reconcile unsaved field edits against the file's current values (live updates from anywhere). */
+function reconcilePending(doc) {
+  for (const [key, p] of UI.pending) {
+    if (!/^(top|entry|role|row|bullet|contact)\|/.test(key) || p.doc !== doc.id) continue;
+    const theirs = valueFor(doc.working.content, key);
+    if (theirs === undefined) { UI.conflicts.set(key, { theirs: "(deleted)", by: doc.working.edited_by }); continue; }
+    if (theirs === p.value) { UI.pending.delete(key); UI.conflicts.delete(key); continue; }
+    if (theirs !== p.expect && !p.inflight) UI.conflicts.set(key, { theirs, by: doc.working.edited_by });
   }
+}
+function ensureLint(doc, rerender) {
+  if (lintCache.sha === doc.working.content_sha256 || lintCache.loading === doc.working.content_sha256) return;
+  lintCache.loading = doc.working.content_sha256;
+  api("GET", "/api/lint/" + encodeURIComponent(doc.id + "@working")).then(issues => { lintCache = { sha: doc.working.content_sha256, issues }; rerender(); }).catch(() => { lintCache.loading = false; });
 }
 // autosave: debounce per field; ops carry `expect` = server value when the edit began
 const saveTimers = new Map();
@@ -825,8 +834,7 @@ function swapPicker(bulletId) {
     scheduleRender(["doc"]);
   });
 }
-function setupResumes() {
-  const root = $("#view-resumes");
+function setupResumes(root = $("#view-resumes")) {
   root.addEventListener("input", (e) => {
     if (e.target.dataset.field) onFieldInput(e.target);
     if (e.target.dataset.noteDraft) UI.pending.set("note:" + e.target.dataset.noteDraft, e.target.value);
@@ -855,7 +863,7 @@ function setupResumes() {
     if (q("[data-prop]")) return proposalAction(q("[data-prop]"));
     if (q("[data-suggest]")) { UI.suggestFor = UI.suggestFor === q("[data-suggest]").dataset.suggest ? null : q("[data-suggest]").dataset.suggest; return scheduleRender(["doc"]); }
     if (q("[data-sugg]")) return suggestionAction(q("[data-sugg]"));
-    if (q("[data-save-title]")) { const r = await api("POST", `/api/docs/${doc.id}/meta`, { title: $("[data-doc-title]").value, expectRev: doc.rev }); S.docs.set(r.id, r); return scheduleRender(["doc"]); }
+    if (q("[data-save-title]")) { const r = await api("POST", `/api/docs/${doc.id}/meta`, { title: $("[data-doc-title]", root).value, expectRev: doc.rev }); S.docs.set(r.id, r); return scheduleRender(["doc"]); }
     if (q("[data-conflict]")) {
       const b = q("[data-conflict]"), key = b.dataset.ckey, mode = b.dataset.conflict, c = UI.conflicts.get(key), p = UI.pending.get(key);
       if (mode === "theirs") { UI.pending.delete(key); UI.conflicts.delete(key); return scheduleRender(["doc"]); }
@@ -865,7 +873,7 @@ function setupResumes() {
     if (q("[data-move]")) { const b = q("[data-move]"); return structural([{ op: "moveBullet", bullet: b.dataset.move, delta: Number(b.dataset.delta) }]); }
     if (q("[data-move-entry]")) { const b = q("[data-move-entry]"); return structural([{ op: "moveEntry", entry: b.dataset.moveEntry, delta: Number(b.dataset.delta) }]); }
     if (q("[data-del]")) { const id = q("[data-del]").dataset.del; const f = findBullet(doc.working.content, id); if (!(await ask({ title: "Delete this bullet?", text: esc(f.b.text) + "<br>It stays in earlier revisions.", ok: "Delete", danger: true }))) return; return structural([{ op: "deleteBullet", bullet: id, expect: f.b.text }], "Bullet deleted (restore from any revision)"); }
-    if (q("[data-add-bullet]")) { const r = await structural([{ op: "insertBullet", parent: q("[data-add-bullet]").dataset.addBullet, text: "New bullet — write it or pick from the library" }]); const id = r.created_ids[0]; setTimeout(() => $(`[data-key="${CSS.escape("bullet|" + id)}"]`)?.focus(), 80); return; }
+    if (q("[data-add-bullet]")) { const r = await structural([{ op: "insertBullet", parent: q("[data-add-bullet]").dataset.addBullet, text: "New bullet — write it or pick from the library" }]); const id = r.created_ids[0]; setTimeout(() => $(`[data-key="${CSS.escape("bullet|" + id)}"]`, root)?.focus(), 80); return; }
     if (q("[data-swap]")) return swapPicker(q("[data-swap]").dataset.swap);
     if (q("[data-section-notes]")) { const id = q("[data-section-notes]").dataset.sectionNotes; UI.sectionNotes = UI.sectionNotes === id ? null : id; return scheduleRender(["doc"]); }
     if (q("[data-note-add]")) return addNoteFrom(q("[data-note-add]"));
@@ -876,13 +884,13 @@ function setupResumes() {
     if (q("[data-commit]")) {
       for (const k of [...UI.pending.keys()]) if (UI.pending.get(k).doc === doc.id) await flush(k);
       if ([...UI.conflicts.keys()].some(k => UI.pending.get(k)?.doc === doc.id)) return toast("Resolve conflicts before committing", true);
-      const msg = $("[data-commit-msg]").value.trim() || "Edit";
+      const msg = $("[data-commit-msg]", root).value.trim() || "Edit";
       const r = await api("POST", `/api/docs/${doc.id}/commit`, { message: msg, expectRev: S.docs.get(doc.id).rev });
       UI.pending.delete("commit-msg"); S.docs.set(r.doc.id, r.doc); return toast(r.revision ? "Committed " + r.revision.id : "Nothing to commit");
     }
     if (q("[data-reset]")) { if (!(await ask({ title: "Discard uncommitted edits?", text: "The working copy returns to " + esc(doc.head_revision) + ".", ok: "Discard", danger: true }))) return; for (const k of [...UI.pending.keys()]) if (UI.pending.get(k).doc === doc.id) { UI.pending.delete(k); UI.conflicts.delete(k); } const r = await api("POST", `/api/docs/${doc.id}/reset`, {}); S.docs.set(r.id, r); return scheduleRender(["doc"]); }
     if (q("[data-restore]")) { const ref = q("[data-restore]").dataset.restore; if (!(await ask({ title: `Restore ${esc(ref)} to the working copy?`, text: "No revision is lost; commit afterwards to make it the head.", ok: "Restore" }))) return; const r = await api("POST", `/api/docs/${doc.id}/reset`, { revision: ref }); S.docs.set(r.id, r); return scheduleRender(["doc"]); }
-    if (q("[data-compare]")) return modal(diffHtml(await api("GET", `/api/diff?a=${encodeURIComponent($("[data-cmp-a]").value)}&b=${encodeURIComponent($("[data-cmp-b]").value)}`)));
+    if (q("[data-compare]")) return modal(diffHtml(await api("GET", `/api/diff?a=${encodeURIComponent($("[data-cmp-a]", root).value)}&b=${encodeURIComponent($("[data-cmp-b]", root).value)}`)));
     if (q("[data-export]")) { const ref = q("[data-export]").dataset.export; toast("Exporting " + ref + "…"); const x = await api("POST", "/api/exports", { ref, formats: ["pdf", "docx"], jobs: doc.targets || [] }); return modal(`<h3>Exported ${esc(x.ref)}</h3><p class="meta">Content <code>${esc(x.content_sha256)}</code></p>${x.files.map(f => `<p><a href="/files/exports/${esc(x.id)}/${esc(f.file)}">${esc(f.file)}</a> <code>${esc(f.sha256)}</code></p>`).join("")}<p class="meta">${esc(x.note)}</p>`); }
     if (q("[data-review]")) {
       const ref = q("[data-review]").dataset.review;
@@ -1001,8 +1009,9 @@ function renderActivity() {
 }
 
 // ======================= APPLICATIONS =======================
-// One place to use each job's assigned résumé in a real application: preview the exact page, download
-// PDF/DOCX of the committed revision (named for the employer), copy plain text for forms, record use.
+// Review workspace. Sidebar: shortlisted jobs. Centre: the job ad (left) beside the assigned résumé (right).
+// The résumé side shows the rendered page, inline editing, ranked library suggestions and history. Suggested
+// edits go to the agent queue and come back as proposals you preview and accept. Nothing is sent anywhere.
 function appRows() {
   const rows = [];
   for (const j of S.jobs.values()) {
@@ -1012,58 +1021,184 @@ function appRows() {
     const reviewed = doc && [...S.notes.values()].some(n => n.kind === "review" && n.verdict === "approve" && n.target?.type === "revision" && n.target.id === doc.head_revision);
     const used = [...S.usage.values()].filter(u => u.job === j.id).sort((a, b) => b.recorded_at.localeCompare(a.recorded_at));
     const stage = !doc ? "no-resume" : used.length ? "used" : reviewed ? "ready" : "review";
-    rows.push({ j, st, doc, reviewed, used, stage, exports: [...S.exports.values()].filter(x => (x.jobs || []).some(y => y.id === j.id)) });
+    const proposals = doc ? [...S.proposals.values()].filter(p => p.doc === doc.id && p.status === "pending").length : 0;
+    rows.push({ j, st, doc, reviewed, used, stage, proposals, exports: [...S.exports.values()].filter(x => (x.jobs || []).some(y => y.id === j.id)) });
   }
   const order = { review: 0, ready: 1, "no-resume": 2, used: 3 };
   return rows.sort((a, b) => order[a.stage] - order[b.stage] || payTier(b.j) - payTier(a.j) || rankValue(b.j) - rankValue(a.j) || a.j.title.localeCompare(b.j.title));
 }
-function appCard(r) {
+function appShown(rows = appRows()) {
+  const F = UI.appFilter || "all", q = (UI.appQuery || "").toLowerCase().trim();
+  return rows.filter(r => (F === "all" || r.stage === F) && (!q || `${r.j.title} ${r.j.employer} ${r.j.location}`.toLowerCase().includes(q)));
+}
+function appSel(rows = appRows()) {
+  const shown = appShown(rows);
+  return rows.find(r => r.j.id === UI.appJob) || shown[0] || rows[0] || null;
+}
+const appDoc = () => appSel()?.doc || null;
+const STAGE_PILL = { review: '<span class="pill review">needs review</span>', ready: '<span class="pill ok">reviewed ✓</span>', used: '<span class="pill ok">used</span>', "no-resume": '<span class="pill">no résumé</span>' };
+function shortPay(j) {
+  const p = j.pay;
+  if (p.state === "Missing") return "Pay undisclosed";
+  if (p.state === "Check pay") return "Check pay";
+  const v = rankValue(j); if (!v) return "";
+  return (p.estimated ? "≈ " : "") + "$" + Math.round(v / 1000) + "k";
+}
+function appSideHtml(rows, sel) {
+  const F = UI.appFilter || "all";
+  const count = (k) => rows.filter(r => k === "all" || r.stage === k).length;
+  const shown = appShown(rows);
+  return `<div class="apps-side-head"><h2>Applications</h2><span class="meta">${rows.length} jobs</span></div>
+    <input type="search" class="compact" data-key="app-q" data-app-q placeholder="Filter by title, employer…" value="${esc(UI.appQuery || "")}">
+    <div class="app-filters">${[["all", "All"], ["review", "To review"], ["ready", "Reviewed"], ["used", "Used"], ["no-resume", "None"]].map(([k, l]) => `<button type="button" class="small" data-app-filter="${k}" aria-pressed="${F === k}">${l} ${count(k)}</button>`).join("")}</div>
+    ${count("no-resume") ? `<button type="button" class="small" data-app-build-missing>Build ${count("no-resume")} missing from library</button>` : ""}
+    <nav class="app-list" aria-label="Jobs">${shown.map(r => `<button type="button" class="app-item" data-app-pick="${esc(r.j.id)}" aria-current="${r === sel}">
+      <span class="t">${esc(r.j.title)}</span><span class="e">${esc(r.j.employer)} · ${esc(r.j.location)}</span>
+      <span class="row">${STAGE_PILL[r.stage]}${r.proposals ? `<span class="pill warn">${r.proposals} proposal${r.proposals > 1 ? "s" : ""}</span>` : ""}${r.doc && r.doc.working.content_sha256 !== r.doc.head_sha256 ? '<span class="pill warn">edited</span>' : ""}<span class="spacer"></span><span class="meta">${esc(shortPay(r.j))}</span></span></button>`).join("") || '<p class="meta">No jobs match.</p>'}</nav>
+    <p class="meta">Shortlist jobs in the Jobs tab to add them here. Keys: <kbd>j</kbd>/<kbd>k</kbd> next/previous.</p>`;
+}
+function appHeadHtml(r, rows) {
   const { j, st, doc } = r;
-  const det = UI.detail.get(j.id)?.detail;
-  const route = det?.application || "";
+  const shown = appShown(rows); const i = shown.indexOf(r);
+  return `<div class="apps-head-title"><h2>${esc(j.title)}</h2><span class="meta">${esc(j.employer)} · ${esc(j.location)}${j.posted ? " · " + esc(j.posted) : ""}</span></div>
+    <span class="spacer"></span>${STAGE_PILL[r.stage]}
+    <label class="status-pick">Status <select class="compact" data-key="app-status" data-app-status="${esc(j.id)}">${S.statuses.map(x => `<option${x === st.status ? " selected" : ""}>${x}</option>`).join("")}</select></label>
+    ${doc && !r.reviewed ? `<button type="button" class="small primary" data-app-act="approve" title="Record that you reviewed ${esc(doc.head_revision)}">Approve</button>` : ""}
+    ${doc ? `<button type="button" class="small" data-app-act="used">Mark used</button>` : ""}
+    <span class="row nowrap"><button type="button" class="small" data-app-step="-1" ${i <= 0 ? "disabled" : ""} title="Previous (k)">‹</button><span class="meta">${i + 1}/${shown.length}</span><button type="button" class="small" data-app-step="1" ${i < 0 || i >= shown.length - 1 ? "disabled" : ""} title="Next (j)">›</button></span>`;
+}
+function appAdHtml(r) {
+  const { j } = r;
+  const d = UI.detail.get(j.id);
+  if (!d) { loadDetailQuiet(j.id); return '<p class="meta">Loading the job ad…</p>'; }
+  const det = d.detail || {}, raw = d.raw || {};
+  const route = det.application || "";
   const routeUrl = (route.match(/https?:\/\/\S+/) || [])[0];
-  const gen = doc?.generation;
-  const stagePill = { review: '<span class="pill review">needs your review</span>', ready: '<span class="pill ok">reviewed ✓</span>', used: '<span class="pill ok">used</span>', "no-resume": '<span class="pill">no résumé yet</span>' }[r.stage];
-  return `<article class="app-card" data-app="${esc(j.id)}">
-    <div><h3>${esc(j.title)}</h3><div class="meta">${esc(j.employer)} · ${esc(j.location)} · <a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">Original ad ↗</a>${routeUrl ? ` · <a href="${esc(routeUrl)}" target="_blank" rel="noopener noreferrer">Apply page ↗</a>` : ""}</div>
-      ${route ? `<div class="meta">How to apply: ${esc(route.replace(/\s+/g, " ").slice(0, 180))}</div>` : ""}</div>
-    <div class="app-pay">${payHtml(j)}<label class="status-pick">Status <select class="compact" data-app-status="${esc(j.id)}">${S.statuses.map(x => `<option${x === st.status ? " selected" : ""}>${x}</option>`).join("")}</select></label></div>
-    <div class="app-resume">${doc ? `<span class="title">${esc(doc.title)}</span><code>${esc(doc.head_revision)}</code>${stagePill}
-        ${gen?.mode === "library-assembly" ? `<span class="pill" title="${esc(gen.note || "")}">assembled from library</span>${gen.proposed_variants_used?.length ? `<span class="pill review" title="${esc(gen.proposed_variants_used.join(", "))}">${gen.proposed_variants_used.length} proposed bullet(s)</span>` : ""}${gen.lint?.filter(x => x.severity === "warn").length ? `<span class="pill warn">${gen.lint.filter(x => x.severity === "warn").length} metric warning(s)</span>` : ""}` : ""}
-        ${doc.working.content_sha256 !== doc.head_sha256 ? '<span class="pill warn" title="Downloads use the last committed revision">uncommitted edits</span>' : ""}
+  const list = (label, v) => { const arr = Array.isArray(v) ? v : typeof v === "string" && v && v !== "None" ? [v] : []; return arr.length ? `<h4>${esc(label)}</h4><ul>${arr.map(x => `<li>${esc(typeof x === "string" ? x : JSON.stringify(x))}</li>`).join("")}</ul>` : ""; };
+  const lanes = jobLanes(d);
+  return `<div class="ad-top"><div class="row"><a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">Original ad ↗</a>${routeUrl ? `<a href="${esc(routeUrl)}" target="_blank" rel="noopener noreferrer">Apply page ↗</a>` : ""}<span class="meta">${esc(j.board)} · <code>${esc(j.id)}</code></span></div>${payHtml(j)}</div>
+    <div class="tags">${tagsHtml(j)}</div>
+    ${lanes.length ? `<p class="meta">Reads as: ${lanes.map(l => `<span class="pill">${esc(LANE_LABEL[l])}</span>`).join(" ")}</p>` : ""}
+    <div class="facts ad-facts">${fact("How to apply", route)}${fact("Closing date", det.closing)}${fact("Work arrangement", det.work)}${fact("Employment", [det.employment, det.duration].filter(Boolean).join(" · "))}${fact("Eligibility", det.eligibility)}${fact("Résumé fit", det.fit)}${fact("Role focus", det.role_note)}${fact("Pay notes", [j.pay.note, det.pay_note].filter(Boolean).join("\n"))}</div>
+    ${list("Requirements", raw.requirements)}${list("Responsibilities", raw.responsibilities)}${list("Preferred", raw.preferred_qualifications || raw.preferred)}
+    <h4>Job description</h4><div class="ad-desc">${esc(d.description)}</div>
+    <div class="side-box">${notesHtml({ type: "job", id: j.id }, { title: "Job notes" })}</div>`;
+}
+// Rendered page of the working copy, cached per content hash (the server caches renders too).
+UI.appRender = new Map();
+function ensureAppRender(doc) {
+  const sha = doc.working.content_sha256, cur = UI.appRender.get(doc.id);
+  if (cur && (cur.sha === sha || cur.loading === sha)) return;
+  UI.appRender.set(doc.id, { ...(cur || {}), loading: sha });
+  clearTimeout(ensureAppRender.t);
+  ensureAppRender.t = setTimeout(async () => {
+    try {
+      const r = await api("POST", "/api/render", { ref: doc.id + "@working" });
+      const now = S.docs.get(doc.id);
+      UI.appRender.set(doc.id, { sha: r.content_sha256, r, loading: now && now.working.content_sha256 !== r.content_sha256 ? null : undefined });
+    } catch (e) { UI.appRender.set(doc.id, { ...(UI.appRender.get(doc.id) || {}), loading: undefined, error: e.message }); }
+    if (UI.tab === "applications") renderApplications();
+  }, cur ? 500 : 0);
+}
+function pagesHtml(p) {
+  return `<div class="app-pages">${p.files.pages.map(pg => `<img alt="Résumé page ${pg.page}" src="/files/${esc(p.dir)}/${esc(pg.file)}">`).join("")}</div>`;
+}
+function appPageHtml(doc) {
+  const pv = UI.preview && UI.previewFor === doc.id ? UI.preview : null;
+  if (pv) return `<div class="banner warn"><b>${esc(pv.label || pv.ref)}</b> · ${pv.page_count} page${pv.page_count > 1 ? "s" : ""} ${pv.one_page ? '<span class="pill ok">one page</span>' : '<span class="pill warn">over one page</span>'}
+      <div class="row">${pv.apply ? '<button type="button" class="small primary" data-apply-preview>Apply this change</button>' : ""}${pv.proposal ? `<button type="button" class="small primary" data-prop="accept" data-id="${esc(pv.proposal)}">Accept proposal</button><button type="button" class="small danger" data-prop="reject" data-id="${esc(pv.proposal)}">Reject</button>` : ""}<button type="button" class="small" data-discard-preview>Back to the working copy</button></div>
+      ${pv.lint?.length ? `<div class="lint">${pv.lint.map(i => "⚠ " + esc(i.message)).join("<br>")}</div>` : ""}</div>${pagesHtml(pv)}`;
+  const c = UI.appRender.get(doc.id);
+  if (!c?.r) return `<p class="meta">${c?.error ? "Render failed: " + esc(c.error) : "Rendering the page with WordCraft…"}</p>`;
+  const p = c.r;
+  const stale = p.content_sha256 !== doc.working.content_sha256;
+  return `<p class="meta">Working copy · ${p.page_count} page${p.page_count > 1 ? "s" : ""} ${p.one_page ? '<span class="pill ok">one page</span>' : '<span class="pill warn">over one page</span>'}${stale ? ' <span class="pill warn">updating…</span>' : ""}
+      · <a href="/files/${esc(p.dir)}/resume.pdf" target="_blank">Open this PDF ↗</a></p>${pagesHtml(p)}`;
+}
+function appResumeHtml(r) {
+  const { j, doc } = r;
+  if (!doc) return `<div class="apps-pane-body"><h3>No résumé assigned</h3><p class="meta">This job resolves to the master by reference. Build one from your ranked library bullets (it starts from the master, stays on one page and is assigned to this job), or use the master as it is.</p>
+    <div class="row"><button type="button" class="primary" data-app-act="build">Build from library</button><button type="button" data-app-act="master-pdf">Download master PDF</button><button type="button" data-app-act="start-draft">Blank draft from master</button></div></div>`;
+  const mode = UI.appMode || "doc";
+  const gen = doc.generation;
+  const dirty = doc.working.content_sha256 !== doc.head_sha256;
+  const warns = gen?.lint?.filter(x => x.severity === "warn").length || 0;
+  const head = `<div class="apps-res-head">
+      <div class="row"><b>${esc(doc.title)}</b><code>${esc(doc.head_revision)}</code>
+        ${gen?.mode === "library-assembly" ? `<span class="pill" title="${esc(gen.note || "")}">assembled from library</span>` : ""}
+        ${gen?.proposed_variants_used?.length ? `<span class="pill review" title="Not yet curated: ${esc(gen.proposed_variants_used.join(", "))}">${gen.proposed_variants_used.length} proposed bullet(s)</span>` : ""}
+        ${warns ? `<span class="pill warn">${warns} metric warning(s)</span>` : ""}
+        ${dirty ? '<span class="pill warn" title="Downloads use the last committed revision">uncommitted edits</span>' : ""}</div>
+      <div class="row"><nav class="seg" aria-label="Résumé view">${[["doc", "Document"], ["page", "PDF page"], ["edit", "Fields"], ["library", "Library"], ["history", "History"]].map(([k, l]) => `<button type="button" class="small" data-app-mode="${k}" aria-pressed="${mode === k}">${l}</button>`).join("")}</nav>
         <span class="spacer"></span>
-        <div class="app-actions">
-          <button type="button" class="small" data-app-act="preview">Preview page</button>
-          <button type="button" class="small primary" data-app-act="pdf">Download PDF</button>
-          <button type="button" class="small" data-app-act="docx">DOCX</button>
-          <button type="button" class="small" data-app-act="text">Copy as text</button>
-          <button type="button" class="small" data-app-act="edit">Edit</button>
-          ${r.reviewed ? "" : `<button type="button" class="small" data-app-act="approve">Approve</button>`}
-          <button type="button" class="small" data-app-act="used">Mark used</button>
-          ${gen?.mode === "library-assembly" ? `<button type="button" class="small" data-app-act="rebuild" title="Re-assemble from the current library and ranking">Rebuild</button>` : ""}
-        </div>`
-      : `<span class="meta">Resolves to the master by reference.</span><span class="spacer"></span><div class="app-actions"><button type="button" class="small primary" data-app-act="build">Build from library</button><button type="button" class="small" data-app-act="master-pdf">Use master (PDF)</button></div>`}</div>
-    ${r.used.length || r.exports.length ? `<div class="app-history">${r.used.length ? "Used: " + r.used.map(u => `${esc(u.revision)} on ${new Date(u.recorded_at).toLocaleDateString("en-AU")}${u.note ? " (" + esc(u.note) + ")" : ""}`).join("; ") + ". " : ""}${r.exports.length ? "Downloads: " + r.exports.slice(-3).map(x => x.files.map(f => `<a href="/files/exports/${esc(x.id)}/${esc(f.file)}">${esc(f.file)}</a>`).join(" ")).join(" · ") : ""}</div>` : ""}
-  </article>`;
+        <button type="button" class="small primary" data-app-act="pdf" title="PDF of ${esc(doc.head_revision)}, named for the employer">PDF</button><button type="button" class="small" data-app-act="docx">DOCX</button><button type="button" class="small" data-app-act="text">Copy text</button>
+        ${gen?.mode === "library-assembly" ? '<button type="button" class="small" data-app-act="rebuild" title="Re-assemble from the current library and ranking">Rebuild</button>' : ""}
+        <button type="button" class="small" data-open-doc="${esc(doc.id)}" title="Open in the full Résumés editor">Full editor</button></div>
+      ${dirty ? `<div class="row commit-bar"><input class="compact grow" data-key="commit-msg" data-commit-msg placeholder="Revision message (e.g. Tightened API bullet)" value="${esc(UI.pending.get("commit-msg")?.value || "")}"><button type="button" class="small primary" data-commit>Commit edits</button><button type="button" class="small" data-reset>Discard</button></div>` : ""}
+      ${r.proposals && mode !== "doc" ? `<div class="app-proposals">${proposalsHtml(doc)}</div>` : ""}
+    </div>`;
+  let body = "";
+  if (mode === "doc") body = appDocHtml(doc, r);
+  else if (mode === "page") body = appPageHtml(doc);
+  else if (mode === "edit") body = `<p class="meta">Edits save to the working copy as you type (other people's changes show as conflicts, never overwritten). Use ✨ on a bullet to ask the AI to rework it. The Document view edits the same text in place. Commit when you're happy.</p>${editorHtml(doc, { compact: true })}`;
+  else if (mode === "library") { UI.suggestFor = j.id; body = `<p class="meta">Your ranked bullets that fit this posting and aren't on the page yet. Preview shows the rendered page before anything changes.</p>${jobContextHtml(doc, j.id)}`; }
+  else body = `${revisionsHtml(doc)}${notesHtml({ type: "doc", id: doc.id }, { title: "Résumé notes & reviews" })}`;
+  return head + `<div class="apps-pane-body" data-scroll="res">${body}</div>` + appComposerHtml(r);
+}
+function appComposerHtml(r) {
+  const { j, doc } = r;
+  const key = "sugg:" + doc.id;
+  const p = UI.pending.get(key) || {};
+  const acts = [...S.actions.values()].filter(a => a.type === "tailor-resume" && (a.inputs?.doc === doc.id || (!a.inputs?.doc && a.inputs?.job === j.id))).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const open = acts.filter(a => !["completed", "cancelled"].includes(a.state));
+  const scope = p.bullet ? findBullet(doc.working.content, p.bullet) : null;
+  return `<div class="app-composer">
+    <div class="row-between"><b>Suggest edits</b><span class="meta">${open.length ? `${open.length} request${open.length > 1 ? "s" : ""} with the agent: ${open.map(a => `${esc(a.state)}${a.claim ? " by " + esc(a.claim.agent) : ""}`).join(", ")}` : acts.length ? `last request ${esc(acts[0].state)}` : "An agent picks these up from the queue and replies with a proposal"}</span></div>
+    ${scope ? `<div class="meta scope">On bullet: “${esc(scope.b.text.slice(0, 110))}${scope.b.text.length > 110 ? "…" : ""}” <button type="button" class="small" data-app-scope-clear>✕ whole résumé</button></div>` : ""}
+    <textarea rows="2" data-key="${esc(key)}" data-app-sugg="${esc(doc.id)}" placeholder="e.g. Lead with the API integration work; shorten the least relevant bullet; mention Kotlin from the ad">${esc(p.value || "")}</textarea>
+    <div class="row"><button type="button" class="small primary" data-app-act="ai-send">Send to AI agent</button><button type="button" class="small" data-app-act="note-save" title="Keep it as an instruction note on this résumé">Save as note</button><span class="spacer"></span><span class="meta">Changes come back as proposals; nothing changes until you accept.</span></div></div>`;
+}
+function setPane(el, html) {
+  if (!el || el._h === html) return false;
+  const st = capture(el); const scrolls = $$("[data-scroll]", el).map(x => [x.dataset.scroll, x.scrollTop]); const top = el.scrollTop;
+  el.innerHTML = html; el._h = html; el.scrollTop = top;
+  for (const [k, v] of scrolls) { const x = el.querySelector(`[data-scroll="${k}"]`); if (x) x.scrollTop = v; }
+  if (st.key) { const f = el.querySelector(`[data-key="${CSS.escape(st.key)}"]`); if (f) { f.focus({ preventScroll: true }); try { if (st.start != null) f.setSelectionRange(st.start, st.end); } catch {} } }
+  return true;
 }
 function renderApplications() {
-  const root = $("#applications"); const st = capture(root);
-  const rows = appRows();
-  const F = UI.appFilter || (UI.appFilter = "all");
-  const count = (k) => rows.filter(r => k === "all" || r.stage === k).length;
-  const shown = rows.filter(r => F === "all" || r.stage === F);
-  for (const r of shown) if (!UI.detail.has(r.j.id) && !detailLoading.has(r.j.id)) loadDetailQuiet(r.j.id);
-  root.innerHTML = `<div class="panel"><div class="row-between"><h2>Applications</h2><span class="meta">Shortlisted jobs and their assigned résumés. Downloads are the exact committed revision, named for the employer; nothing is sent anywhere.</span></div>
-    <div class="app-filters">${[["all", "All"], ["review", "Needs review"], ["ready", "Reviewed"], ["used", "Used"], ["no-resume", "No résumé"]].map(([k, l]) => `<button type="button" data-app-filter="${k}" aria-pressed="${F === k}">${l} (${count(k)})</button>`).join("")}
-      <span class="spacer"></span><button type="button" data-app-build-missing ${count("no-resume") ? "" : "disabled"}>Build missing from library</button></div></div>
-    ${shown.map(appCard).join("") || '<p class="meta">Nothing here yet. Shortlist jobs in the Jobs tab.</p>'}`;
-  restore(root, st);
+  const root = $("#applications");
+  if (!root.querySelector(".apps")) root.innerHTML = `<div class="apps"><aside class="apps-side" data-app-side></aside><section class="apps-main"><header class="apps-head" data-app-head></header>
+    <div class="apps-compare"><article class="apps-pane ad" data-app-ad aria-label="Job ad"></article><article class="apps-pane res" data-app-res aria-label="Résumé"></article></div></section></div>`;
+  const rows = appRows(), r = appSel(rows);
+  setPane(root.querySelector("[data-app-side]"), appSideHtml(rows, r));
+  if (!r) { setPane(root.querySelector("[data-app-head]"), ""); setPane(root.querySelector("[data-app-ad]"), '<p class="meta">Nothing shortlisted yet. Shortlist jobs in the Jobs tab.</p>'); setPane(root.querySelector("[data-app-res]"), ""); return; }
+  if (UI.appJob !== r.j.id) { UI.appJob = r.j.id; lsSet("wb.appJob", r.j.id); hidePop(); }
+  if (r.doc) {
+    reconcilePending(r.doc); ensureLint(r.doc, renderApplications);
+    if (UI.preview && UI.previewFor === r.doc.id && UI.preview !== UI.appSeenPreview) { UI.appSeenPreview = UI.preview; UI.appMode = "page"; }
+    if (["page", "doc"].includes(UI.appMode || "doc")) ensureAppRender(r.doc);
+  }
+  const adEl = root.querySelector("[data-app-ad]");
+  if (adEl.dataset.job !== r.j.id) { adEl.dataset.job = r.j.id; adEl._h = null; adEl.scrollTop = 0; }
+  setPane(root.querySelector("[data-app-head]"), appHeadHtml(r, rows));
+  setPane(adEl, appAdHtml(r));
+  const resEl = root.querySelector("[data-app-res]");
+  if (resEl.dataset.job !== r.j.id) { resEl.dataset.job = r.j.id; resEl._h = null; }
+  const typing = document.activeElement?.isContentEditable && resEl.contains(document.activeElement);
+  if (!typing && setPane(resEl, appResumeHtml(r)) && POP.el && !POP.el.hidden) {
+    const t = POP.key && $(`[data-docview] [data-pop="${CSS.escape(POP.key)}"]`);
+    if (t && POP.pinned) showPop(t, true); else hidePop();
+  }
+  if (UI.focusAfter && !typing) { const spec = UI.focusAfter; UI.focusAfter = null; focusDocField(spec); }
+  const side = root.querySelector("[data-app-side] [aria-current=true]");
+  if (side && UI.appScrollSide) { UI.appScrollSide = false; side.scrollIntoView({ block: "nearest" }); }
 }
 async function loadDetailQuiet(id) {
   if (detailLoading.has(id)) return; detailLoading.add(id);
   try { UI.detail.set(id, await api("GET", "/api/jobs/" + encodeURIComponent(id))); } catch {}
   detailLoading.delete(id);
-  clearTimeout(loadDetailQuiet.t); loadDetailQuiet.t = setTimeout(() => { if (UI.tab === "applications") renderApplications(); }, 150);
+  clearTimeout(loadDetailQuiet.t); loadDetailQuiet.t = setTimeout(() => { if (UI.tab === "applications") renderApplications(); }, 50);
 }
 async function exportFor(job, ref, format) {
   toast("Preparing " + format.toUpperCase() + "…");
@@ -1074,43 +1209,71 @@ async function exportFor(job, ref, format) {
   toast(`${f.file} · revision ${x.ref} · SHA-256 ${f.sha256.slice(0, 12)}`);
   return x;
 }
+function appPick(id) {
+  if (id === UI.appJob) return;
+  UI.appJob = id; lsSet("wb.appJob", id); UI.preview = null; UI.appScrollSide = true; hidePop();
+  renderApplications();
+}
+function appStep(delta) {
+  const shown = appShown(); const i = shown.findIndex(r => r.j.id === UI.appJob);
+  const n = shown[Math.min(shown.length - 1, Math.max(0, i + delta))]; if (n) appPick(n.j.id);
+}
 function setupApplications() {
   const root = $("#applications");
+  UI.appJob = lsGet("wb.appJob", null); UI.appMode = lsGet("wb.appMode2", "doc");
+  root.addEventListener("input", (e) => {
+    const t = e.target;
+    if (t.dataset.appQ !== undefined) { UI.appQuery = t.value; renderApplications(); }
+    if (t.dataset.appSugg) UI.pending.set("sugg:" + t.dataset.appSugg, { ...(UI.pending.get("sugg:" + t.dataset.appSugg) || {}), value: t.value });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (UI.tab !== "applications" || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || $("dialog[open]")) return;
+    if (e.key === "j") { e.preventDefault(); appStep(1); } else if (e.key === "k") { e.preventDefault(); appStep(-1); }
+  });
   root.addEventListener("change", guard(async (e) => {
     const s = e.target.closest("[data-app-status]");
     if (s) { const id = s.dataset.appStatus; const r = await api("POST", `/api/jobs/${encodeURIComponent(id)}/state`, { changes: { status: s.value }, expectRev: jobState(id).rev ?? 0 }); S.jobState.set(id, r); renderApplications(); }
   }));
   root.addEventListener("click", guard(async (e) => {
-    const f = e.target.closest("[data-app-filter]"); if (f) { UI.appFilter = f.dataset.appFilter; return renderApplications(); }
-    if (e.target.closest("[data-app-build-missing]")) {
+    const q = (sel) => e.target.closest(sel);
+    if (q("[data-app-pick]")) return appPick(q("[data-app-pick]").dataset.appPick);
+    if (q("[data-app-step]")) return appStep(Number(q("[data-app-step]").dataset.appStep));
+    if (q("[data-app-filter]")) { UI.appFilter = q("[data-app-filter]").dataset.appFilter; return renderApplications(); }
+    if (q("[data-app-mode]")) { e.preventDefault(); hidePop(); UI.appMode = q("[data-app-mode]").dataset.appMode; lsSet("wb.appMode2", UI.appMode); if (UI.appMode !== "page") UI.preview = null; return renderApplications(); }
+    if (q("[data-discard-preview]") || q("[data-apply-preview]")) return; // handled by the shared résumé handler
+    if (q("[data-suggest-bullet]")) {
+      const doc = appDoc(); const id = q("[data-suggest-bullet]").dataset.suggestBullet; const key = "sugg:" + doc.id;
+      UI.pending.set(key, { ...(UI.pending.get(key) || {}), bullet: id }); renderApplications();
+      return root.querySelector("[data-app-sugg]")?.focus();
+    }
+    if (q("[data-app-scope-clear]")) { const doc = appDoc(); const key = "sugg:" + doc.id; const p = UI.pending.get(key) || {}; delete p.bullet; UI.pending.set(key, p); return renderApplications(); }
+    if (q("[data-app-build-missing]")) {
       const missing = appRows().filter(r => r.stage === "no-resume");
       if (!(await ask({ title: `Build ${missing.length} résumé(s) from the library?`, text: "Each starts from the master, uses your ranked library bullets for the job, stays on one page and is assigned to that job. You review each before use.", ok: "Build" }))) return;
       for (const r of missing) { toast(`Building ${r.j.employer}…`); await api("POST", "/api/tailor", { job: r.j.id }); }
       return toast(`Built ${missing.length} résumé(s)`);
     }
-    const b = e.target.closest("[data-app-act]"); if (!b) return;
-    const card = b.closest("[data-app]"); const jobId = card.dataset.app; const j = S.jobs.get(jobId); const st = jobState(jobId);
-    const doc = st.assigned_doc ? S.docs.get(st.assigned_doc) : null;
+    const b = q("[data-app-act]"); if (!b) return;
+    const r = appSel(); if (!r) return;
+    const { j, doc } = r; const jobId = j.id;
     const act = b.dataset.appAct;
-    if (act === "build") { toast("Building from the library…"); const r = await api("POST", "/api/tailor", { job: jobId }); return toast(`Built ${r.revision}: ${r.pages} page, ${r.proposed_used.length} proposed bullet(s)`); }
-    if (act === "master-pdf") { const m = S.docs.get("master"); return exportFor(jobId, m.head_revision, "pdf"); }
+    if (act === "build") { toast("Building from the library…"); const x = await api("POST", "/api/tailor", { job: jobId }); return toast(`Built ${x.revision}: ${x.pages} page, ${x.proposed_used.length} proposed bullet(s)`); }
+    if (act === "master-pdf") return exportFor(jobId, S.docs.get("master").head_revision, "pdf");
+    if (act === "start-draft") { const d = await api("POST", "/api/docs", { from: "master", forJob: jobId, assign: "if-unassigned", title: `${j.employer} – ${j.title}` }); S.docs.set(d.id, d); return toast("Draft started and assigned"); }
     if (!doc) return;
     const ref = doc.head_revision;
-    if (act === "pdf" || act === "docx") return exportFor(jobId, ref, act);
-    if (act === "preview") {
-      toast("Rendering…");
-      const r = await api("POST", "/api/render", { ref });
-      return modal(`<div class="preview-modal"><h3>${esc(doc.title)} · ${esc(ref)}</h3><p class="meta">${r.page_count} page${r.page_count > 1 ? "s" : ""} · content ${esc(r.content_sha256.slice(0, 12))}</p>${r.files.pages.map(pg => `<img alt="Page ${pg.page}" src="/files/${esc(r.dir)}/${esc(pg.file)}">`).join("")}</div>`);
+    if (act === "pdf" || act === "docx") {
+      if (doc.working.content_sha256 !== doc.head_sha256) toast(`Note: downloading ${ref}; your uncommitted edits aren't in it. Commit first to include them.`);
+      return exportFor(jobId, ref, act);
     }
     if (act === "text") {
       const { text } = await api("GET", `/api/refs/${encodeURIComponent(ref)}/text`);
       const fallback = () => { modal(`<h3>Résumé text</h3><p class="meta">Select all and copy.</p><textarea rows="24" style="width:100%" data-key="app-text">${esc(text)}</textarea>`); const ta = $("#modal textarea"); ta?.focus(); ta?.select(); };
       try {
-        const ok = await Promise.race([navigator.clipboard.writeText(text).then(() => true), new Promise(r => setTimeout(() => r(false), 1500))]);
+        const ok = await Promise.race([navigator.clipboard.writeText(text).then(() => true), new Promise(res => setTimeout(() => res(false), 1500))]);
         return ok ? toast("Copied the résumé text to the clipboard") : fallback();
       } catch { return fallback(); }
     }
-    if (act === "edit") return openDoc(doc.id);
     if (act === "approve") {
       const v = await ask({ title: `Approve ${ref} for ${j.employer}?`, text: doc.generation?.proposed_variants_used?.length ? `Uses ${doc.generation.proposed_variants_used.length} proposed bullet(s): ${esc(doc.generation.proposed_variants_used.join(", "))}.` : "", fields: [{ name: "body", label: "Comment (optional)", type: "textarea", rows: 2 }], ok: "Approve" });
       if (!v) return;
@@ -1125,24 +1288,322 @@ function setupApplications() {
     }
     if (act === "rebuild") {
       if (!(await ask({ title: "Rebuild from the library?", text: `Creates a new revision of <b>${esc(doc.title)}</b> from the current master, library and ranking. Earlier revisions (including any you edited) are kept and can be restored.`, ok: "Rebuild" }))) return;
-      const r = await api("POST", "/api/tailor", { job: jobId, rebuild: true });
-      return toast(`Rebuilt as ${r.revision}`);
+      const x = await api("POST", "/api/tailor", { job: jobId, rebuild: true });
+      return toast(`Rebuilt as ${x.revision}`);
+    }
+    if (act === "ai-send" || act === "note-save") {
+      const key = "sugg:" + doc.id; const p = UI.pending.get(key) || {};
+      const text = (root.querySelector("[data-app-sugg]")?.value || "").trim();
+      if (!text) return toast("Write the suggestion first", true);
+      const f = p.bullet ? findBullet(doc.working.content, p.bullet) : null;
+      const body = f ? `For bullet ${p.bullet} (currently: "${f.b.text}"):\n${text}` : text;
+      if (act === "ai-send") {
+        const a = await api("POST", "/api/tailoring-requests", { job: jobId, doc: doc.id, instructions: body });
+        toast(`Queued ${a.id} for an agent. Its proposal will appear here for you to preview and accept.`);
+      } else {
+        const n = await api("POST", "/api/notes", { target: { type: "doc", id: doc.id }, kind: "instruction", body }); S.notes.set(n.id, n);
+        toast("Saved as an instruction note on this résumé");
+      }
+      UI.pending.delete(key); return renderApplications();
     }
   }));
 }
 
+// ======================= DOCUMENT VIEW (Applications) =======================
+// The résumé as an editable page. Every text is contenteditable and autosaves through the same pending/flush
+// path as the field editor (expect values, conflicts kept). Hover a bullet for why it was chosen, how it
+// matches the ad (terms highlighted on the left) and alternatives; hover an alternative to see it in place.
+// Pending agent proposals are shown inline as tracked changes with accept/reject.
+const TERM_SKIP = new Set(["amp", "quot", "nbsp"]);
+function jobCtx(jobId) {
+  const d = UI.detail.get(jobId); if (!d) return null;
+  if (d._ctx) return d._ctx;
+  const jt = toks([d.description, d.normalized?.title, JSON.stringify(d.raw?.requirements || ""), JSON.stringify(d.raw?.responsibilities || "")].join(" "));
+  return (d._ctx = { d, jt, lanes: jobLanes(d) });
+}
+/** Mirrors lib/tailor.ts scoring: reviewed rank dominates, role fit and shared terms refine. */
+function scoreVariantFor(v, ctx) {
+  const r = v.ranking;
+  const rankScore = r ? (r.of + 1 - r.rank) / r.of : 0;
+  const fits = (r?.role_lanes || []).filter(l => ctx.lanes.includes(l));
+  const fit = fits.reduce((s, l) => s + (l === "tech-lead" ? 0.5 : 1), 0);
+  const vt = toks(v.text); const hits = [...vt].filter(w => ctx.jt.has(w) && !TERM_SKIP.has(w));
+  const overlap = Math.min(1.5, hits.length / Math.sqrt(vt.size || 1));
+  return { score: Math.round((3 * rankScore + 2 * Math.min(fit, 1.5) + overlap) * 100) / 100, fits, hits };
+}
+function propMarks(doc) {
+  const m = { set: new Map(), del: new Map(), ins: new Map(), list: [] };
+  for (const p of [...S.proposals.values()].filter(p => p.doc === doc.id && p.status === "pending").sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+    m.list.push(p);
+    for (const op of p.ops || []) {
+      const key = op.op === "set" ? `top|${op.field}` : op.op === "setBullet" ? `bullet|${op.bullet}` : op.op === "setEntry" ? `entry|${op.entry}|${op.field}` : op.op === "setRole" ? `role|${op.role}|${op.field}` : op.op === "setRow" ? `row|${op.row}|${op.field}` : op.op === "setContact" ? `contact|${op.index}` : null;
+      if (key) m.set.set(key, { p, value: op.op === "setBullet" ? op.text : op.value });
+      if (op.op === "deleteBullet") m.del.set(op.bullet, p);
+      if (op.op === "insertBullet") { const k = op.after || op.parent; if (!m.ins.has(k)) m.ins.set(k, []); m.ins.get(k).push({ p, text: op.text, atEnd: !op.after }); }
+    }
+  }
+  return m;
+}
+function appDocHtml(doc, r) {
+  const c = doc.working.content, marks = propMarks(doc);
+  const lint = lintCache.sha === doc.working.content_sha256 ? lintCache.issues : [];
+  const ed = (key, value, tag = "span", cls = "", ph = "") => {
+    const sug = marks.set.get(key);
+    if (sug) return `<${tag} class="${cls} dv-sugg" data-sugg-prop="${esc(sug.p.id)}" title="Suggested by ${esc(sug.p.author)}: ${esc(sug.p.message || "")}"><del>${esc(value)}</del><ins>${esc(sug.value)}</ins></${tag}>`;
+    const p = UI.pending.get(key), conflict = UI.conflicts.has(key);
+    const v = p && p.doc === doc.id ? p.value : value;
+    return `<${tag} class="${cls} dv-ed${p ? " dirty" : ""}${conflict ? " conflict" : ""}" contenteditable="plaintext-only" spellcheck="true" data-ed="${esc(key)}" data-key="${esc(key)}"${ph ? ` data-ph="${esc(ph)}"` : ""}${conflict ? ' title="Changed elsewhere while you were editing; resolve in the Fields view"' : ""}>${esc(v)}</${tag}>`;
+  };
+  const insHtml = (k, atEnd) => (marks.ins.get(k) || []).filter(x => x.atEnd === atEnd).map(x => `<li class="dv-b dv-sugg" data-sugg-prop="${esc(x.p.id)}" title="Suggested by ${esc(x.p.author)}"><ins>${esc(x.text)}</ins></li>`).join("");
+  const bullets = (list, parentId) => `<ul>${list.map(b => {
+    const v = b.variant ? S.variants.get(b.variant) : null;
+    const issues = lint.filter(i => i.key.endsWith("/" + b.id));
+    const cls = ["dv-b", v?.status === "proposed" ? "proposed" : "", v && v.text !== b.text ? "edited" : "", !b.achievement ? "unlinked" : "", issues.length ? "lint" : "", marks.del.has(b.id) ? "dv-delmark" : ""].filter(Boolean).join(" ");
+    return `<li class="${cls}" data-pop="bullet:${esc(b.id)}" data-parent="${esc(parentId)}"><span class="dv-handle" data-pin="bullet:${esc(b.id)}" title="Why this bullet · alternatives">⋮</span>${marks.del.has(b.id) ? `<del title="Suggested deletion by ${esc(marks.del.get(b.id).author)}">${esc(b.text)}</del>` : ed("bullet|" + b.id, b.text, "span", "dv-bt", "Write a bullet, or hover for library options")}</li>${insHtml(b.id, false)}`;
+  }).join("")}${insHtml(parentId, true)}<li class="dv-add"><button type="button" class="dv-addbtn" data-dv-add="${esc(parentId)}">+ bullet</button></li></ul>`;
+  const sec = (s) => {
+    if (s.kind === "skills") return `<h2>${esc(s.title)}</h2>${s.rows.map(row => `<div class="dv-skill">${ed(`row|${row.id}|label`, row.label, "b")}<b>:</b> ${ed(`row|${row.id}|text`, row.text)}</div>`).join("")}`;
+    if (s.rows) return `<h2>${esc(s.title)}</h2>${s.rows.map(row => `<div class="dv-line">${ed(`row|${row.id}|text`, row.text)}<span class="dv-dates">${ed(`row|${row.id}|dates`, row.dates)}</span></div>`).join("")}`;
+    return `<h2>${esc(s.title)}</h2>${s.entries.map(e => `<div class="dv-entry">
+      <div class="dv-line">${ed(`entry|${e.id}|org`, e.org, "span", "dv-org")}<span class="dv-sep">|</span>${ed(`entry|${e.id}|title`, e.title, "span", "dv-title")}<span class="dv-dates">${ed(`entry|${e.id}|dates`, e.dates)}</span></div>
+      ${e.description || s.kind === "experience" ? `<div class="dv-desc">${ed(`entry|${e.id}|description`, e.description || "", "span", "", "Italic description line")}</div>` : ""}
+      ${e.bullets.length || !(e.roles || []).length ? bullets(e.bullets, e.id) : ""}
+      ${(e.roles || []).map(ro => `<div class="dv-line dv-role">${ed(`role|${ro.id}|title`, ro.title)}<span class="dv-dates">${ed(`role|${ro.id}|dates`, ro.dates)}</span></div>${bullets(ro.bullets, ro.id)}`).join("")}
+    </div>`).join("")}`;
+  };
+  const conflicts = [...UI.conflicts.keys()].filter(k => UI.pending.get(k)?.doc === doc.id).length;
+  const rr = UI.appRender.get(doc.id)?.r;
+  const fitNote = !rr ? '<span class="meta">checking page fit…</span>' : rr.content_sha256 !== doc.working.content_sha256 ? '<span class="meta">re-checking page fit…</span>' : rr.one_page ? '<span class="pill ok">fits one page</span>' : `<span class="pill warn">runs to ${rr.page_count} pages</span>`;
+  const props = marks.list.length ? `<div class="dv-props">${marks.list.map(p => `<div class="dv-prop" data-prop-card="${esc(p.id)}"><div><b>${esc(p.author)}</b> suggests: ${esc(p.message || "(no message)")} <span class="meta">${p.ops.length} change${p.ops.length > 1 ? "s" : ""} · ${new Date(p.created_at).toLocaleString("en-AU")}</span></div>
+      <div class="row"><button type="button" class="small" data-prop="preview" data-id="${esc(p.id)}">Preview page</button><button type="button" class="small primary" data-prop="accept" data-id="${esc(p.id)}">Accept</button><button type="button" class="small" data-prop="accept-commit" data-id="${esc(p.id)}">Accept &amp; commit</button><button type="button" class="small danger" data-prop="reject" data-id="${esc(p.id)}">Reject</button></div></div>`).join("")}</div>` : "";
+  return `<div class="dv-bar">${fitNote}${conflicts ? `<span class="pill warn">${conflicts} edit conflict(s): <a href="#" data-app-mode="edit">resolve in Fields</a></span>` : ""}<span class="spacer"></span>
+      <span class="meta dv-legend"><span class="dv-key proposed">proposed wording</span><span class="dv-key edited">edited</span> Hover a bullet for reasons &amp; alternatives · click text to edit · Enter adds a bullet</span></div>
+    ${props}
+    <div class="dv-paper" data-docview="${esc(doc.id)}">
+      <div class="dv-intro" data-pop="intro">${ed("top|name", c.name, "h1")}${ed("top|headline", c.headline, "div", "dv-headline")}
+      <div class="dv-contact">${c.contact.map((x, i) => ed(`contact|${i}`, x.text, "span")).join('<span class="dv-sep">·</span>')}</div>
+      <hr>${ed("top|summary", c.summary, "p", "dv-summary")}</div>
+      ${c.sections.map(sec).join("")}
+    </div>`;
+}
+
+// ---------- hover card ----------
+const POP = { el: null, key: null, pinned: false, showT: 0, hideT: 0 };
+function popEl() {
+  if (POP.el) return POP.el;
+  const el = document.createElement("div"); el.className = "dv-pop"; el.hidden = true; el.setAttribute("role", "dialog");
+  document.body.append(el); POP.el = el;
+  el.addEventListener("mouseenter", () => clearTimeout(POP.hideT));
+  el.addEventListener("mouseleave", () => { if (!POP.pinned) POP.hideT = setTimeout(hidePop, 250); });
+  el.addEventListener("mouseover", (e) => { const a = e.target.closest("[data-ghost]"); if (a) ghost(a.dataset.ghost, a.dataset.ghostText, a.dataset.ghostText2); });
+  el.addEventListener("mouseout", (e) => { const a = e.target.closest("[data-ghost]"); if (a && !a.contains(e.relatedTarget)) unghost(); });
+  el.addEventListener("click", guard(popClick));
+  return el;
+}
+function hidePop() { if (!POP.el) return; POP.el.hidden = true; POP.key = null; POP.pinned = false; unghost(); highlightAd([]); $$(".dv-b.hot").forEach(x => x.classList.remove("hot")); }
+function bulletInfo(doc, id) {
+  const f = findBullet(doc.working.content, id); if (!f) return null;
+  const [expId, achId] = (f.b.achievement || "").split("/");
+  const exps = [...S.experiences.values()];
+  const exp = exps.find(e => e.id === expId) || exps.find(e => f.e.org && e.organisation_or_project.toLowerCase().startsWith(f.e.org.toLowerCase().split(" ")[0]));
+  return { ...f, exp, achId, ach: exp?.achievements.find(a => a.id === achId), v: f.b.variant ? S.variants.get(f.b.variant) : null };
+}
+function popBulletHtml(doc, id, r) {
+  const info = bulletInfo(doc, id); if (!info) return "";
+  const ctx = jobCtx(r.j.id);
+  const { b, v, exp, ach } = info;
+  const choice = (doc.generation?.choices || []).flatMap(s => s.bullets || []).find(x => x.variant === b.variant);
+  const mine = ctx ? scoreVariantFor({ text: b.text, ranking: v?.ranking }, ctx) : { hits: [], fits: [], score: 0 };
+  const used = new Set(); for (const s of doc.working.content.sections) for (const e of s.entries || []) for (const x of [...e.bullets, ...(e.roles || []).flatMap(ro => ro.bullets)]) if (x.achievement) used.add(x.achievement);
+  const altsSame = exp && info.achId ? [...S.variants.values()].filter(x => x.experience === exp.id && x.achievement === info.achId && x.status !== "retired" && x.text !== b.text) : [];
+  const others = exp ? exp.achievements.filter(a => !used.has(exp.id + "/" + a.id)).map(a => {
+    const vs = [...S.variants.values()].filter(x => x.experience === exp.id && x.achievement === a.id && x.status !== "retired");
+    const best = vs.map(x => ({ x, s: ctx ? scoreVariantFor(x, ctx) : { score: 0, fits: [], hits: [] } })).sort((p, q) => q.s.score - p.s.score)[0];
+    return best ? { a, ...best } : null;
+  }).filter(Boolean).sort((p, q) => q.s.score - p.s.score).slice(0, 5) : [];
+  const altRow = (x, mode) => { const s = ctx ? scoreVariantFor(x, ctx) : { score: 0, fits: [], hits: [] };
+    const pick = esc(JSON.stringify({ text: x.text, variant: x.id, achievement: x.experience + "/" + x.achievement }));
+    return `<div class="dv-alt" data-ghost="bullet|${esc(b.id)}" data-ghost-text="${esc(x.text)}">
+      <div>${esc(x.text)}</div>
+      <div class="row">${rankBadge(x)}<span class="pill ${x.status === "curated" ? "ok" : "warn"}">${esc(x.status)}</span>${s.fits.length ? `<span class="meta">fits ${esc(s.fits.map(l => LANE_LABEL[l]).join(", "))}</span>` : ""}<span class="meta">match ${s.score}${s.hits.length ? " · " + esc(s.hits.slice(0, 6).join(", ")) : ""}</span>
+      <span class="spacer"></span><button type="button" class="small" data-pa="preview" data-pick="${pick}" data-mode="${mode}">Page preview</button><button type="button" class="small primary" data-pa="use" data-pick="${pick}" data-mode="${mode}">${mode === "add" ? "Add below" : "Use"}</button>${mode === "replace-other" ? `<button type="button" class="small" data-pa="use" data-pick="${pick}" data-mode="add">Add below</button>` : ""}</div></div>`; };
+  const wordings = (ach?.draft_wordings || []).filter(w => w.text !== b.text);
+  const issues = lintCache.sha === doc.working.content_sha256 ? lintCache.issues.filter(i => i.key.endsWith("/" + b.id)) : [];
+  return `<div class="dv-pop-head"><b>Why this bullet</b><span class="spacer"></span>${POP.pinned ? "" : '<span class="meta">click ⋮ to pin</span>'}<button type="button" class="small" data-pa="close" title="Close (Esc)">✕</button></div>
+    <div class="row">${v ? rankBadge(v) : '<span class="pill">not from the library</span>'}${v ? `<span class="pill ${v.status === "curated" ? "ok" : "warn"}">${esc(v.status)}${v.status === "proposed" ? " · not yet curated" : ""}</span>` : ""}${v && v.text !== b.text ? '<span class="pill warn">edited from library wording</span>' : ""}</div>
+    <p>${choice ? `Picked by library assembly with match <b>${choice.score}</b> (rank #${choice.rank}${choice.fit?.length ? `, fits ${esc(choice.fit.map(l => LANE_LABEL[l] || l).join(", "))}` : ""}).` : `Match for this job: <b>${mine.score}</b>${mine.fits.length ? `, fits ${esc(mine.fits.map(l => LANE_LABEL[l]).join(", "))}` : ""}.`}
+      ${mine.hits.length ? `Shares <b>${mine.hits.length}</b> term${mine.hits.length > 1 ? "s" : ""} with the ad (highlighted on the left): ${mine.hits.map(h => `<mark>${esc(h)}</mark>`).join(" ")}` : "Shares no distinctive terms with the ad."}</p>
+    ${v?.ranking?.assessment ? `<p class="dv-assess"><b>Ranking note.</b> ${esc(v.ranking.assessment)}</p>` : ""}
+    ${ach || v?.evidence ? `<p class="meta"><b>Evidence:</b> ${esc([ach?.evidence, v?.evidence].filter(Boolean).join(" — ").slice(0, 420))}</p>` : '<p class="meta">No linked evidence. Cite it before using new numbers.</p>'}
+    ${issues.map(i => `<div class="lint">⚠ ${esc(i.message)}</div>`).join("")}
+    ${altsSame.length ? `<h4>Other wordings of this achievement (${altsSame.length}) <span class="meta">hover to see it in place</span></h4>${altsSame.sort((p, q) => rankOf(p) - rankOf(q)).map(x => altRow(x, "replace")).join("")}` : ""}
+    ${others.length ? `<h4>Other ${esc(exp.organisation_or_project)} achievements not on the page</h4>${others.map(o => altRow(o.x, "replace-other")).join("")}` : ""}
+    ${wordings.length ? `<details><summary class="meta">${wordings.length} historical wording${wordings.length > 1 ? "s" : ""} from earlier résumés</summary>${wordings.map(w => `<div class="dv-alt" data-ghost="bullet|${esc(b.id)}" data-ghost-text="${esc(w.text)}"><div>${esc(w.text)}</div><div class="row"><span class="meta">${esc((w.sources || []).map(s => s.document).join(", "))}</span><span class="spacer"></span><button type="button" class="small primary" data-pa="use" data-pick="${esc(JSON.stringify({ text: w.text, achievement: b.achievement }))}" data-mode="replace">Use</button></div></div>`).join("")}</details>` : ""}
+    <div class="dv-ask"><textarea rows="2" data-pa-ask placeholder="Ask the AI to rework this bullet, e.g. lead with the outcome; mention Kotlin"></textarea>
+      <div class="row"><button type="button" class="small primary" data-pa="ask">Send to AI agent</button><span class="spacer"></span><button type="button" class="small" data-pa="move" data-delta="-1" title="Move up">↑</button><button type="button" class="small" data-pa="move" data-delta="1" title="Move down">↓</button><button type="button" class="small danger" data-pa="delete">Delete</button></div></div>`;
+}
+function popIntroHtml(doc) {
+  const c = doc.working.content, g = doc.generation?.intro;
+  const seen = new Set([c.headline + "\n" + c.summary]);
+  const alts = [...S.docs.values()].filter(d => d.kind !== "draft" || d.id === "master").map(d => ({ d, h: d.working.content.headline, s: d.working.content.summary })).filter(x => { const k = x.h + "\n" + x.s; if (seen.has(k)) return false; seen.add(k); return true; });
+  return `<div class="dv-pop-head"><b>Headline &amp; summary</b><span class="spacer"></span><button type="button" class="small" data-pa="close">✕</button></div>
+    <p class="meta">${g ? `Intro taken from <code>${esc(g.from)}</code> (match ${esc(g.score)}).` : "Click the text to edit it."} Hover an alternative to see it in place.</p>
+    ${alts.map(x => `<div class="dv-alt" data-ghost="top|summary" data-ghost-text="${esc(x.s)}" data-ghost-text2="${esc(x.h)}"><div><b>${esc(x.h)}</b></div><div>${esc(x.s)}</div>
+      <div class="row"><span class="meta">from ${esc(x.d.title)}</span><span class="spacer"></span><button type="button" class="small primary" data-pa="intro" data-h="${esc(x.h)}" data-s="${esc(x.s)}">Use this intro</button></div></div>`).join("") || '<p class="meta">No other intros saved.</p>'}`;
+}
+function showPop(target, pinned = false) {
+  const r = appSel(); const doc = r?.doc; if (!doc) return;
+  const key = target.dataset.pop || target.dataset.pin;
+  const el = popEl();
+  const html = key === "intro" ? popIntroHtml(doc) : popBulletHtml(doc, key.slice(7), r);
+  if (!html) return hidePop();
+  POP.key = key; POP.pinned = pinned || (POP.pinned && POP.key === key);
+  el.innerHTML = html; el.hidden = false; el.classList.toggle("pinned", POP.pinned);
+  $$(".dv-b.hot").forEach(x => x.classList.remove("hot"));
+  const anchor = key === "intro" ? target : target.closest("li") || target; anchor.classList.add("hot");
+  const rect = anchor.getBoundingClientRect(), pane = $("[data-app-res]").getBoundingClientRect();
+  const w = Math.min(600, pane.width - 24); el.style.width = w + "px";
+  el.style.left = Math.max(pane.left + 12, Math.min(rect.left, pane.right - w - 12)) + "px";
+  // never cover the bullet itself: use the side with more room and shrink to fit it
+  const floor = Math.max(pane.top, 8), below = window.innerHeight - rect.bottom - 14, above = rect.top - floor - 8;
+  const useBelow = below >= Math.min(el.scrollHeight, 320) || below >= above;
+  const room = Math.max(160, useBelow ? below : above);
+  el.style.maxHeight = Math.min(room, window.innerHeight * 0.7) + "px";
+  const h = Math.min(el.scrollHeight, room);
+  el.style.top = (useBelow ? rect.bottom + 6 : Math.max(floor, rect.top - h - 6)) + "px";
+  if (key !== "intro") { const ctx = jobCtx(r.j.id); const f = findBullet(doc.working.content, key.slice(7)); highlightAd(ctx && f ? [...toks(f.b.text)].filter(w => ctx.jt.has(w) && !TERM_SKIP.has(w)) : []); }
+}
+let ghosted = null;
+function ghost(key, text, text2) {
+  unghost();
+  const el = $(`[data-docview] [data-ed="${CSS.escape(key)}"]`); if (!el || el === document.activeElement) return;
+  const old = el.textContent; ghosted = [[el, el.innerHTML]];
+  el.innerHTML = `<del>${esc(old)}</del><ins>${esc(text)}</ins>`;
+  if (text2 !== undefined) { const h = $('[data-docview] [data-ed="top|headline"]'); if (h) { ghosted.push([h, h.innerHTML]); h.innerHTML = `<del>${esc(h.textContent)}</del><ins>${esc(text2)}</ins>`; } }
+}
+function unghost() { if (ghosted) for (const [el, html] of ghosted) el.innerHTML = html; ghosted = null; }
+function highlightAd(terms) {
+  const pane = $("[data-app-ad]"); if (!pane) return;
+  for (const el of $$(".ad-desc, li, .ad-facts p", pane)) { if (el._orig !== undefined) { el.innerHTML = el._orig; delete el._orig; } }
+  if (!terms.length) return;
+  const re = new RegExp(`\\b(${terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`, "gi");
+  let first = null;
+  for (const el of $$(".ad-desc, li, .ad-facts p", pane)) {
+    const h = el.innerHTML; const n = h.replace(re, "<mark class=\"dv-hit\">$1</mark>");
+    if (n !== h) { el._orig = h; el.innerHTML = n; first ||= el.querySelector("mark"); }
+  }
+  // keep the ad where the user left it, but bring a match into view when none is visible
+  if (first) { const pr = pane.getBoundingClientRect(); const vis = $$("mark.dv-hit", pane).some(m => { const r = m.getBoundingClientRect(); return r.top >= pr.top && r.bottom <= pr.bottom; }); if (!vis) first.scrollIntoView({ block: "center", behavior: "smooth" }); }
+}
+async function popClick(e) {
+  const b = e.target.closest("[data-pa]"); if (!b) return;
+  const doc = appDoc(); const r = appSel(); if (!doc) return;
+  const kind = b.dataset.pa; const bid = POP.key?.startsWith("bullet:") ? POP.key.slice(7) : null;
+  if (kind === "close") return hidePop();
+  if (kind === "intro") {
+    const c = doc.working.content;
+    await structural([{ op: "set", field: "headline", value: b.dataset.h, expect: c.headline }, { op: "set", field: "summary", value: b.dataset.s, expect: c.summary }], "Intro replaced");
+    return hidePop();
+  }
+  const f = bid ? findBullet(doc.working.content, bid) : null; if (!f) return hidePop();
+  if (kind === "use" || kind === "preview") {
+    const pick = JSON.parse(b.dataset.pick);
+    const op = b.dataset.mode === "add" ? { op: "insertBullet", parent: $(`[data-pop="bullet:${CSS.escape(bid)}"]`)?.dataset.parent, after: bid, text: pick.text, variant: pick.variant || null, achievement: pick.achievement }
+      : { op: "setBullet", bullet: bid, text: pick.text, expect: f.b.text, variant: pick.variant || null, achievement: pick.achievement };
+    unghost(); hidePop();
+    if (kind === "use") return structural([op], op.op === "insertBullet" ? "Bullet added" : "Bullet replaced");
+    toast("Rendering the page with this change…");
+    const x = await api("POST", "/api/preview-ops", { doc: doc.id, ops: [op] });
+    UI.preview = { ...x.render, ref: "proposal", label: "Suggested change (not applied)", working: false, lint: x.lint, apply: [op] }; UI.previewFor = doc.id;
+    return scheduleRender(["doc"]);
+  }
+  if (kind === "move") return structural([{ op: "moveBullet", bullet: bid, delta: Number(b.dataset.delta) }]).then(() => setTimeout(() => { const t = $(`[data-pop="bullet:${CSS.escape(bid)}"]`); if (t && POP.pinned) showPop(t, true); }, 120));
+  if (kind === "delete") { hidePop(); return structural([{ op: "deleteBullet", bullet: bid, expect: f.b.text }], "Bullet deleted (restore from History)"); }
+  if (kind === "ask") {
+    const text = (POP.el.querySelector("[data-pa-ask]")?.value || "").trim(); if (!text) return toast("Write what you want changed first", true);
+    const a = await api("POST", "/api/tailoring-requests", { job: r.j.id, doc: doc.id, instructions: `For bullet ${bid} (currently: "${f.b.text}"):\n${text}` });
+    hidePop(); return toast(`Queued ${a.id}. The agent's suggestion will appear inline for you to accept or reject.`);
+  }
+}
+function setupDocView() {
+  const root = $("#applications");
+  root.addEventListener("mouseover", (e) => {
+    const pc = e.target.closest("[data-prop-card]");
+    $$("[data-sugg-prop].flash").forEach(x => x.classList.remove("flash"));
+    if (pc) $$(`[data-sugg-prop="${CSS.escape(pc.dataset.propCard)}"]`).forEach(x => x.classList.add("flash"));
+    const t = e.target.closest("[data-docview] [data-pop]"); if (!t || POP.pinned) return;
+    if (document.activeElement?.isContentEditable && document.activeElement.closest("[data-docview]")) return; // don't cover text being typed
+    clearTimeout(POP.hideT);
+    if (POP.key === t.dataset.pop && !POP.el.hidden) return;
+    clearTimeout(POP.showT); POP.showT = setTimeout(() => showPop(t), POP.el && !POP.el.hidden ? 120 : 350);
+  });
+  root.addEventListener("mouseout", (e) => {
+    const t = e.target.closest("[data-docview] [data-pop]"); if (!t || t.contains(e.relatedTarget)) return;
+    clearTimeout(POP.showT); if (!POP.pinned) POP.hideT = setTimeout(hidePop, 300);
+  });
+  root.addEventListener("click", guard(async (e) => {
+    const pin = e.target.closest("[data-pin]"); if (pin) { e.preventDefault(); return showPop(pin, true); }
+    const add = e.target.closest("[data-dv-add]");
+    if (add) { const x = await structural([{ op: "insertBullet", parent: add.dataset.dvAdd, text: "" }]); UI.focusAfter = "bullet|" + x.created_ids?.[0]; return renderApplications(); }
+    if (e.target.closest(".dv-sugg") && !e.target.closest("button")) { const id = e.target.closest(".dv-sugg").dataset.suggProp; $(`[data-prop-card="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); $(`[data-prop-card="${CSS.escape(id)}"]`)?.classList.add("flash"); }
+  }));
+  root.addEventListener("input", (e) => { const el = e.target.closest?.("[data-ed]"); if (el) onDocInput(el); });
+  root.addEventListener("focusin", (e) => { if (e.target.closest?.("[data-ed]") && !POP.pinned) { clearTimeout(POP.showT); hidePop(); } });
+  root.addEventListener("focusout", (e) => {
+    const el = e.target.closest?.("[data-ed]"); if (!el) return;
+    const k = el.dataset.ed; if (UI.pending.has(k)) { clearTimeout(saveTimers.get(k)); flush(k); }
+    setTimeout(() => { if (!document.activeElement?.closest?.("[data-docview]")) renderApplications(); }, 0);
+  });
+  root.addEventListener("paste", (e) => { const el = e.target.closest?.("[data-ed]"); if (!el) return; e.preventDefault(); document.execCommand("insertText", false, (e.clipboardData.getData("text/plain") || "").replace(/\s*\n\s*/g, " ")); });
+  root.addEventListener("keydown", guard(async (e) => {
+    const el = e.target.closest?.("[data-ed]"); if (!el) return;
+    const key = el.dataset.ed;
+    if (e.key === "Escape") { el.blur(); return; }
+    if (e.key !== "Enter" && !(e.key === "Backspace" && key.startsWith("bullet|") && el.textContent === "")) return;
+    e.preventDefault();
+    if (e.key === "Enter" && !key.startsWith("bullet|")) return el.blur();
+    const id = key.slice(7), li = el.closest("li");
+    clearTimeout(saveTimers.get(key)); if (UI.pending.has(key)) await flush(key);
+    if (e.key === "Enter") { const x = await structural([{ op: "insertBullet", parent: li.dataset.parent, after: id, text: "" }]); UI.focusAfter = "bullet|" + x.created_ids?.[0]; el.blur(); return; }
+    const prev = li.previousElementSibling?.querySelector("[data-ed]")?.dataset.ed;
+    UI.pending.delete(key); UI.conflicts.delete(key);
+    await structural([{ op: "deleteBullet", bullet: id }]); UI.focusAfter = prev ? prev + "|end" : null; el.blur();
+  }));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && POP.el && !POP.el.hidden) hidePop(); });
+  document.addEventListener("mousedown", (e) => { if (POP.pinned && POP.el && !POP.el.contains(e.target) && !e.target.closest("[data-pin]")) hidePop(); });
+  window.addEventListener("resize", () => { if (POP.el && !POP.el.hidden) hidePop(); });
+}
+function onDocInput(el) {
+  const key = el.dataset.ed, doc = curDoc();
+  const prev = UI.pending.get(key);
+  const expect = prev && prev.doc === doc.id ? prev.expect : valueFor(doc.working.content, key);
+  UI.pending.set(key, { doc: doc.id, value: el.innerText.replace(/\n+/g, " ").replace(/\s+$/, key.startsWith("bullet|") ? "" : " ").trimEnd(), expect, inflight: false });
+  el.classList.add("dirty");
+  if (UI.conflicts.has(key)) return;
+  clearTimeout(saveTimers.get(key)); saveTimers.set(key, setTimeout(() => flush(key), 700));
+}
+function focusDocField(spec) {
+  const k = spec.endsWith("|end") ? spec.slice(0, -4) : spec;
+  const el = $(`[data-docview] [data-ed="${CSS.escape(k)}"]`); if (!el) return false;
+  el.focus(); const sel = getSelection(); const rg = document.createRange(); rg.selectNodeContents(el); rg.collapse(false); sel.removeAllRanges(); sel.addRange(rg);
+  return true;
+}
+
 // ======================= tabs & boot =======================
+function topHeight() { const h = $("header.top")?.offsetHeight || 50; document.documentElement.style.setProperty("--top-h", h + "px"); }
 function switchTab(tab) {
-  UI.tab = tab; lsSet("wb.tab", tab);
+  UI.tab = tab; lsSet("wb.tab", tab); document.body.dataset.tab = tab; topHeight();
   for (const b of $$("#tabs [data-tab]")) b.setAttribute("aria-pressed", String(b.dataset.tab === tab));
   for (const v of $$(".view")) v.hidden = v.id !== "view-" + tab;
   scheduleRender(["*"]);
 }
 async function boot() {
+  const ht = location.hash.match(/tab=(\w+)/); if (ht) UI.tab = ht[1];
   $("#actor").value = lsGet("wb.actor", "editor");
   $("#actor").addEventListener("change", () => lsSet("wb.actor", actor()));
   $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) switchTab(b.dataset.tab); });
-  setupJobs(); setupResumes(); setupLibrary(); setupQueue(); setupApplications();
+  setupJobs(); setupResumes(); setupResumes($("#view-applications")); setupLibrary(); setupQueue(); setupApplications(); setupDocView();
+  window.addEventListener("resize", topHeight);
   window.addEventListener("beforeunload", (e) => { if ([...UI.pending.keys()].some(k => /\|/.test(k))) { e.preventDefault(); e.returnValue = ""; } });
   loadBootstrap(await api("GET", "/api/bootstrap"));
   connect();
