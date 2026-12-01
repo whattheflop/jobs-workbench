@@ -18,7 +18,7 @@ After committing, check the exact branch you intend to publish.
 node scripts/check-public-privacy.mjs --history main
 ```
 
-The history check walks commits reachable from the supplied ref. A public checkout can share a local Git repository with a separate private remote. Push just the reviewed branch to the public remote. A mirror push can publish local branches, tags, and tool checkpoints alongside it.
+The history check walks commits reachable from the supplied ref. Use a clean public clone for releases, separate from the private working checkout. Transfer only reviewed changes into that clone, scan its staged files and history, then push its public branch. A mirror push can publish unrelated branches, tags, and tool checkpoints alongside it.
 
 The checker rejects private workspace paths, unexpected extensions and binary assets, common credential patterns, private workstation links, and email addresses outside the public examples and no-reply list. It pins the approved screenshots and decoded prototype data by hash so a changed asset requires a separate content review. It prints a reason and Git object prefix for any finding, without printing the path or matched text.
 

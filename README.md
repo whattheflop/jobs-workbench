@@ -1,48 +1,51 @@
-# Jobs Workbench
+# Agentic Job Search & Résumé Builder
 
-A local job tracker and résumé editor that keeps the posting, supporting evidence, and exact application revision together.
+Find jobs with a browser-enabled agent, match each posting against your résumé, and build a tailored résumé and cover letter you can inspect before you export.
 
-[Run the demo](#run-the-demo) · [Agent skills](docs/skills.md) · [CLI and API](workbench/README.md) · [Development history](docs/history.md)
+[Try the demo](#try-the-demo) · [Find jobs with an agent](#find-jobs-with-an-agent) · [Build a targeted résumé](#build-a-targeted-résumé) · [CLI and API](workbench/README.md)
 
-![Application review showing a fictional job description beside an editable résumé, with evidence coverage and review notes](docs/screenshots/application-review.png)
+![Job description and evidence coverage beside an editable résumé in the application review workspace](docs/screenshots/application-review.png)
 
-*Application review using the included fictional workspace.*
+*An editable résumé beside the job it targets. Coverage indicators show which requirements have evidence and where the draft has gaps. The screenshot uses fictional data.*
 
-## Run the demo
+## Try the demo
 
-You need **Node.js 22.18 or later**. The demo uses its own local data directory and runs without an account, an API key, or a build step.
+With **Node.js 22.18 or later**, clone and run. The demo starts with fictional jobs and a sample résumé. It needs no account, API key, or build step.
 
 ```sh
-git clone https://github.com/whattheflop/jobs-workbench.git
-cd jobs-workbench
+git clone https://github.com/whattheflop/job-search-resume-builder.git
+cd job-search-resume-builder
 node workbench/server.ts --demo
 ```
 
-Open [http://127.0.0.1:4317](http://127.0.0.1:4317). In **Applications**, select **Demo Relay** to read the posting beside an editable résumé. Edit a bullet and compare revisions in **History**. Open **Bullet library** to see alternate wording and **Agent queue** to see a pending request.
+Open [http://127.0.0.1:4317](http://127.0.0.1:4317). In **Applications**, choose **Demo Relay** to review the posting, check requirement coverage, and edit its draft. Use **History** to compare a working copy with a saved version.
 
-[WordCraft](workbench/README.md#rendering) enables rendered pages and PDF/DOCX export. You can browse, edit, assemble drafts, and review changes before installing it.
+## Find jobs with an agent
 
-## What you can do
+Give an agent your role criteria, work arrangements, and résumé. The included skills guide it through discovery on SEEK, LinkedIn Jobs, Indeed, employer career pages, and the open web. The agent can verify individual ads, rank openings against your experience, flag gaps or unclear eligibility, and return records you can import into the local browser.
 
-| Workflow | How it works |
-| --- | --- |
-| Review jobs | Filter by role, location, work arrangement and pay evidence. Shortlist postings and compare annualised figures with an adjustable contract discount. |
-| Tailor a résumé | Build an editable draft from evidence-backed wording. Check which requirements each bullet covers and choose alternatives in context. |
-| Review changes | Assign or branch drafts, compare revisions and preview agent proposals. Record the exact revision, job-description hash and exported file hashes when you use a document. |
-| Work alongside agents | The browser and CLI share JSON files. Writes check revisions, live updates replay after reconnect, and agents claim requests from a file-backed queue. |
+> Find remote backend and platform jobs I can do from Australia. Verify each original posting, rank openings against my supplied résumé, and record the strongest evidence and any eligibility or skill gaps. Prepare the shortlist for import.
+
+Start with the [job-search skill](skills/job-search/SKILL.md) and the [agent-browser setup guide](docs/agent-browser.md). Live discovery runs when you invoke the skill in a browser-enabled agent. The local app handles imports, matching, and draft review. Applying or uploading documents is a separate action.
+
+## Build a targeted résumé
+
+1. **Start from a reusable master.** Branch an editable draft for the job and keep your master available for future applications.
+2. **Match evidence to requirements.** **Build from library** selects evidence-backed bullets for the posting. Inspect the coverage report and swap or rewrite bullets in context. Use the same posting and résumé to draft a cover letter.
+3. **Review and export.** Edit inline or queue an agent to propose changes. Compare revisions, preview proposals, and save the exact version you use. Export records link the document and job description by hash.
+
+[WordCraft](workbench/README.md#rendering) enables rendered page previews and PDF/DOCX export. The editor, local draft assembly, and review queue work without it.
 
 <details>
-<summary>See the Jobs browser</summary>
+<summary>See the job browser, shortlist, and salary filters</summary>
 
-![Job browser showing work arrangement filters, pay comparisons and the expanded details of a fictional job](docs/screenshots/jobs-browser.png)
+![Job browser showing work arrangement filters, salary comparisons, and an expanded fictional posting](docs/screenshots/jobs-browser.png)
 
 </details>
 
-## Use your own workspace
+## Work with your own data
 
-Run `node workbench/server.ts` to open your local workspace. The [workbench guide](workbench/README.md) covers data locations, imports, renderer setup, CLI commands, and HTTP routes. Use the [example inputs](demo) as a starting point.
-
-The [agent skill catalog](docs/skills.md) covers verified job search, data import, résumé and cover-letter writing, and reviewable proposals. For live research with a browser, follow the [agent-browser setup](docs/agent-browser.md).
+Run `node workbench/server.ts` for your own workspace. The [workbench guide](workbench/README.md) covers importing jobs, adding a master résumé and evidence library, and configuring your data directory. The browser and CLI share local files with revision checks and an agent queue. [Browse all 11 agent skills](docs/skills.md).
 
 ## Verify the project
 
@@ -52,6 +55,4 @@ npm --prefix workbench run typecheck
 npm --prefix workbench test
 ```
 
-Before publishing, use the [public release checks](docs/privacy.md) to inspect staged changes and Git history.
-
-The integration test uses synthetic data and runs on [Windows and Linux](https://github.com/whattheflop/jobs-workbench/actions/workflows/verify.yml).
+The integration test uses synthetic data and runs on [Windows and Linux](https://github.com/whattheflop/job-search-resume-builder/actions/workflows/verify.yml). Publishing also runs a [privacy check](docs/privacy.md). See the [development history](docs/history.md) for the progression from standalone dashboard to local workspace.
