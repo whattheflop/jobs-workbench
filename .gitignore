@@ -9,6 +9,11 @@
 /.claude/
 /.agents/skills/
 *.zip
+*.pdf
+*.doc
+*.docx
+*.odt
+*.rtf
 
 # Generated and local-only
 node_modules/

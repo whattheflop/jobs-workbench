@@ -52,4 +52,6 @@ npm --prefix workbench run typecheck
 npm --prefix workbench test
 ```
 
+Before publishing, use the [public release checks](docs/privacy.md) to inspect staged changes and Git history.
+
 The integration test uses synthetic data and runs on [Windows and Linux](https://github.com/whattheflop/jobs-workbench/actions/workflows/verify.yml).

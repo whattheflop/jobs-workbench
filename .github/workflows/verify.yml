@@ -18,11 +18,15 @@ jobs:
         working-directory: workbench
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: workbench/package-lock.json
+      - name: Check public Git history for private data
+        run: node ../scripts/check-public-privacy.mjs --history HEAD
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
